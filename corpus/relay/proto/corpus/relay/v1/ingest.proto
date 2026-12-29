@@ -1,0 +1,334 @@
+// pkg/relay/proto/corpus/relay/v1/ingest.proto
+syntax = "proto3";
+
+// Client-facing write, status and collection surface of the relay (api-contracts C1).
+//
+// Writes carry client-signed chain transactions that the relay forwards unchanged; the relay never
+// signs a client write and never adds, removes or reorders a tx. The org is always the tx signer
+// (sha256 of its public key). Reads of collection data carry an org-signed envelope whose
+// preimage is domain-separated from the QueryRequest preimage and from tx sign bytes.
+//
+// Errors use Connect/gRPC status codes with a google.rpc.ErrorInfo (domain "corpus.relay.v1" and a
+// stable reason). Write errors with tx-level information also carry a WriteFailure detail. Writes
+// are idempotent by tx hash, so a retry with the same signed txs returns the committed result.
+package corpus.relay.v1;
+
+option go_package = "github.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1";
+
+// IngestService is the relay pool's inbound write, status and collection interface. Served on the
+// relay's Connect listener beside RelayQueryService; unary RPCs only.
+service IngestService {
+  // PutDocument submits one document commit and its embedding commits as one batch and returns
+  // once every tx is in a committed block that this node has applied.
+  rpc PutDocument(PutDocumentRequest) returns (PutDocumentResponse) {}
+
+  // PutDocuments submits 1..50 documents, each a document commit and its embedding commits, in one
+  // request and returns once every tx is in a committed block that this node has applied. The
+  // write is not atomic: the node admits the txs to its mempool one at a time in request order, so
+  // one tx can be refused and the rest taken, and a document the chain rejects does not roll back
+  // the others.
+  rpc PutDocuments(PutDocumentsRequest) returns (PutDocumentsResponse) {}
+
+  // DeleteDocuments submits 1..200 document deletes and returns once all are final. A collection
+  // delete is a client loop of ListDocuments and DeleteDocuments.
+  rpc DeleteDocuments(DeleteDocumentsRequest) returns (DeleteDocumentsResponse) {}
+
+  // GrantReadKey submits one signed read-key grant tx and returns once it is final.
+  rpc GrantReadKey(GrantReadKeyRequest) returns (GrantReadKeyResponse) {}
+
+  // RevokeReadKey submits one signed read-key revoke tx and returns once it is final.
+  rpc RevokeReadKey(RevokeReadKeyRequest) returns (RevokeReadKeyResponse) {}
+
+  // GetIngestStatus reports the state of 1..200 earlier txs by hash. Public and safe to retry.
+  rpc GetIngestStatus(GetIngestStatusRequest) returns (GetIngestStatusResponse) {}
+
+  // GetChainInfo reports the applied height and the network and chain ids a tx must carry.
+  // Public and safe to retry.
+  rpc GetChainInfo(GetChainInfoRequest) returns (GetChainInfoResponse) {}
+
+  // ListDocuments pages a collection's live documents in first-commit order. The request is
+  // signed by the org owner or a read-key grantee covering the collection.
+  rpc ListDocuments(ListDocumentsRequest) returns (ListDocumentsResponse) {}
+
+  // CountDocuments returns a collection's live document count. Signed like ListDocuments.
+  rpc CountDocuments(CountDocumentsRequest) returns (CountDocumentsResponse) {}
+
+  // GetDocument returns one document of a collection by id, or for a deleted one its last
+  // version. A never-written id, or an id of another collection, is NOT_FOUND. Signed and
+  // authorized like ListDocuments.
+  rpc GetDocument(GetDocumentRequest) returns (GetDocumentResponse) {}
+}
+
+// ---- writes ----
+
+// PutDocumentRequest carries one document write.
+message PutDocumentRequest {
+  // Signed chain txs, each the deterministic protobuf encoding of the chain's Transaction
+  // envelope with its signature. txs[0] is the document commit; txs[1..] are embedding commits
+  // for chunks in that commit's manifest. 1..1001 entries, one signer. Non-canonical bytes are
+  // refused so the client can compute each tx hash (sha256 of these bytes) before sending.
+  // Refused with SHAPE_MISMATCH: a write with no embedding for some distinct chunk of the
+  // manifest, even one embedded by an earlier write, or with an embedding paying a higher fee than
+  // the commit (the mempool would apply that embedding first).
+  repeated bytes txs = 1;
+  // Writes a document with no embedding: txs must be the document commit alone. When unset the
+  // embedding rules above hold, so a client cannot lose its embeddings by accident.
+  bool no_embeddings = 2;
+}
+
+// PutDocumentResponse is returned only when every tx is final.
+message PutDocumentResponse {
+  // One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+  repeated TxResult results = 1;
+  // Highest committed_height over results (one block when the write fits a block).
+  uint64 committed_height = 2;
+}
+
+// PutDocumentsRequest carries several document writes from one signer.
+message PutDocumentsRequest {
+  // Signed chain txs, encoded as in PutDocumentRequest. Each document commit starts a document;
+  // the embedding commits after it, up to the next document commit, belong to it. txs[0] must be
+  // a document commit. 1..1001 entries in all, 1..50 document commits for distinct document ids,
+  // one signer. Refused with SHAPE_MISMATCH: a write with no embedding anywhere in it for some
+  // distinct chunk of some manifest (a chunk two documents share needs one, behind the commit of
+  // one of them), or with an embedding paying a higher fee than a commit ahead of it that lists
+  // its chunk (the mempool would apply that embedding first).
+  repeated bytes txs = 1;
+}
+
+// PutDocumentsResponse is returned only when every tx is final.
+message PutDocumentsResponse {
+  // One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+  repeated TxResult results = 1;
+  // Highest committed_height over results.
+  uint64 committed_height = 2;
+}
+
+// DeleteDocumentsRequest carries document deletes.
+message DeleteDocumentsRequest {
+  // 1..200 signed document-delete txs for distinct document ids, one signer.
+  repeated bytes txs = 1;
+}
+
+// DeleteDocumentsResponse is returned only when every delete is final.
+message DeleteDocumentsResponse {
+  // One result per request tx, in request order.
+  repeated TxResult results = 1;
+  // Highest committed_height over results.
+  uint64 committed_height = 2;
+}
+
+// GrantReadKeyRequest carries one read-key grant.
+message GrantReadKeyRequest {
+  // One signed read-key grant tx.
+  bytes tx = 1;
+}
+
+// GrantReadKeyResponse is returned only when the grant is final.
+message GrantReadKeyResponse {
+  // Outcome of the grant tx.
+  TxResult result = 1;
+}
+
+// RevokeReadKeyRequest carries one read-key revoke.
+message RevokeReadKeyRequest {
+  // One signed read-key revoke tx.
+  bytes tx = 1;
+}
+
+// RevokeReadKeyResponse is returned only when the revoke is final.
+message RevokeReadKeyResponse {
+  // Outcome of the revoke tx.
+  TxResult result = 1;
+}
+
+// ---- status and chain info ----
+
+// GetIngestStatusRequest asks for the state of earlier txs.
+message GetIngestStatusRequest {
+  // 1..200 tx hashes, each 32 bytes.
+  repeated bytes tx_hashes = 1;
+}
+
+// GetIngestStatusResponse reports one state per requested hash.
+message GetIngestStatusResponse {
+  // One result per hash, in request order; state is COMMITTED, PENDING, REJECTED or UNKNOWN.
+  repeated TxResult results = 1;
+}
+
+// GetChainInfoRequest has no fields.
+message GetChainInfoRequest {}
+
+// GetChainInfoResponse carries the facts a client needs to build a tx or a read envelope.
+message GetChainInfoResponse {
+  // Highest committed block this node has applied (the read watermark).
+  uint64 applied_height = 1;
+  // Transaction.network_id the chain accepts.
+  uint64 network_id = 2;
+  // Transaction.chain_id the chain accepts.
+  uint64 chain_id = 3;
+}
+
+// ---- per-tx outcome (responses and error details) ----
+
+// TxResult is the outcome of one tx.
+message TxResult {
+  // 32 bytes; sha256 of the tx's deterministic encoding.
+  bytes tx_hash = 1;
+  // Current state of the tx.
+  TxState state = 2;
+  // Block height; set if and only if state is TX_STATE_COMMITTED.
+  uint64 committed_height = 3;
+  // Stable chain reason text, or the node's reason for a committed tx it did not apply; set if
+  // and only if state is TX_STATE_REJECTED.
+  string reject_reason = 4;
+  // Chain error code; set if and only if state is TX_STATE_REJECTED. A committed tx the node did
+  // not apply carries 1116 (machina commit failed).
+  uint32 reject_code = 5;
+}
+
+// TxState is the lifecycle state of a tx on this node.
+enum TxState {
+  // Never sent; clients treat an unrecognised value as TX_STATE_UNKNOWN.
+  TX_STATE_UNSPECIFIED = 0;
+  // In a committed block and applied on this node.
+  TX_STATE_COMMITTED = 1;
+  // In the mempool, or committed but not yet applied here.
+  TX_STATE_PENDING = 2;
+  // Refused by the chain at admission, dropped later, or committed but not applied by this node
+  // because it rejected the tx. A refusal at admission leaves no record: only the write that was
+  // refused reports it.
+  TX_STATE_REJECTED = 3;
+  // Never submitted because another tx of the request failed first (errors only).
+  TX_STATE_NOT_SUBMITTED = 4;
+  // Not in the mempool, not committed on this node and with no record of a failure.
+  TX_STATE_UNKNOWN = 5;
+}
+
+// WriteFailure is attached as a Connect error detail to every write error that has tx-level
+// information (CHAIN_REJECTED, PARTIALLY_COMMITTED, NOT_FINAL, MEMPOOL_FULL).
+//
+// CHAIN_REJECTED means no tx of the request was applied. PARTIALLY_COMMITTED means at least one
+// was applied and at least one rejected; results may still hold TX_STATE_PENDING ones. While a tx
+// is rejected, none is applied and another is still pending, the write keeps waiting, and at its
+// wait bound ends NOT_FINAL with the rejected results among the pending ones.
+//
+// After PARTIALLY_COMMITTED the applied txs stand, so do not send the whole write again. Fix the
+// cause and write again, under a higher version, each document that holds a rejected tx, and
+// send a rejected delete again. Read pending txs with GetIngestStatus before doing so.
+message WriteFailure {
+  // One result per request tx, in request order.
+  repeated TxResult results = 1;
+}
+
+// ---- collection reads (signed envelope) ----
+
+// ListDocumentsRequest pages a collection. The signature covers the ListDocuments preimage:
+// tag("ListDocuments") || org_id || len-prefixed collection_id || be32(page_size as sent) ||
+// len-prefixed page_token || nonce || be64(expiry), verified under public_key.
+message ListDocumentsRequest {
+  // 32 bytes; the org whose collection is listed.
+  bytes org_id = 1;
+  // Non-empty; same limits as QueryRequest.collection_id.
+  string collection_id = 2;
+  // 0 means 20; values above 100 are clamped to 100.
+  uint32 page_size = 3;
+  // Opaque; empty for the first page.
+  string page_token = 4;
+  // 32 bytes, fresh per request.
+  bytes nonce = 5;
+  // Unix seconds; now < expiry <= now + 300.
+  int64 expiry = 6;
+  // 32 bytes, ed25519; the org owner or a read-key grantee. Not part of the preimage.
+  bytes public_key = 7;
+  // 64 bytes, ed25519 over the ListDocuments preimage.
+  bytes signature = 8;
+}
+
+// ListDocumentsResponse is one page of a collection's live documents.
+message ListDocumentsResponse {
+  // Documents in first-commit order.
+  repeated ListedDocument documents = 1;
+  // Empty when there are no more documents at the time of this call.
+  string next_page_token = 2;
+}
+
+// ListedDocument is one live document of a collection.
+message ListedDocument {
+  // 32 bytes.
+  bytes document_id = 1;
+  // Current (highest committed) version.
+  uint64 document_version = 2;
+  // Block of this document's first commit (or revival after a delete).
+  uint64 first_commit_height = 3;
+  // The current version's manifest, in position order.
+  repeated ListedChunk chunks = 4;
+  // Canonical metadata encoding; empty when committed without metadata.
+  bytes metadata = 5;
+  // 32 bytes; the chain transaction hash of the commit of this document version. Always set.
+  bytes commit_tx_hash = 6;
+}
+
+// ListedChunk is one chunk of a listed document.
+message ListedChunk {
+  // 32 bytes.
+  bytes chunk_hash = 1;
+  // Position in the document's manifest.
+  uint32 position = 2;
+  // Text as stored: ciphertext for access-restricted documents.
+  bytes text = 3;
+  // Caller-assigned chunk id from the manifest; empty when none.
+  string external_id = 4;
+}
+
+// CountDocumentsRequest asks for a collection's live document count. The signature covers the
+// CountDocuments preimage: tag("CountDocuments") || org_id || len-prefixed collection_id ||
+// nonce || be64(expiry), verified under public_key.
+message CountDocumentsRequest {
+  // 32 bytes; the org whose collection is counted.
+  bytes org_id = 1;
+  // Non-empty; same limits as QueryRequest.collection_id.
+  string collection_id = 2;
+  // 32 bytes, fresh per request.
+  bytes nonce = 3;
+  // Unix seconds; now < expiry <= now + 300.
+  int64 expiry = 4;
+  // 32 bytes, ed25519; the org owner or a read-key grantee. Not part of the preimage.
+  bytes public_key = 5;
+  // 64 bytes, ed25519 over the CountDocuments preimage.
+  bytes signature = 6;
+}
+
+// CountDocumentsResponse carries the count.
+message CountDocumentsResponse {
+  // Live documents; 0 for an empty or never-written collection.
+  uint64 count = 1;
+}
+
+// GetDocumentRequest reads one document. The signature covers the GetDocument preimage:
+// tag("GetDocument") || org_id || len-prefixed collection_id || document_id || nonce ||
+// be64(expiry), verified under public_key.
+message GetDocumentRequest {
+  // 32 bytes; the org that owns the document.
+  bytes org_id = 1;
+  // Non-empty; same limits as QueryRequest.collection_id.
+  string collection_id = 2;
+  // 32 bytes.
+  bytes document_id = 3;
+  // 32 bytes, fresh per request.
+  bytes nonce = 4;
+  // Unix seconds; now < expiry <= now + 300.
+  int64 expiry = 5;
+  // 32 bytes, ed25519; the org owner or a read-key grantee. Not part of the preimage.
+  bytes public_key = 6;
+  // 64 bytes, ed25519 over the GetDocument preimage.
+  bytes signature = 7;
+}
+
+// GetDocumentResponse is one document.
+message GetDocumentResponse {
+  // The live document. For a deleted one only document_id and document_version are set.
+  ListedDocument document = 1;
+  // The document is deleted; document_version is the last version it had.
+  bool deleted = 2;
+}

@@ -1,0 +1,399 @@
+syntax = "proto3";
+
+package corpus.accountrecords.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/mech-machina/corpus/pkg/accountrecords/gen/corpus/accountrecords/v1;accountrecordsv1";
+
+// RecordsService stores opaque per-account records, run fences and leases.
+// The account is never a request field: the server takes it from the verified
+// delegation on the call (AUTH-1). Three kinds of object live side by side in
+// an account and never touch each other: records (Put, Get, List,
+// DeleteCollection), runs (ClaimRun, CheckpointRun, CloseRun, GetRun) and
+// leases (AcquireLease, RenewLease, ReleaseLease, GetLease).
+//
+// Only values and payloads are sealed. Collection names, keys, idempotency
+// keys, run ids, epochs, steps, lease names, holders and lease times are
+// readable in public blocks forever: put no personal data in them.
+//
+// Every method can also fail with the common errors: UNAUTHENTICATED
+// (NO_DELEGATION, DELEGATION_REFUSED), PERMISSION_DENIED (DELEGATION_REFUSED),
+// UNAVAILABLE (NODE_CATCHING_UP, STORE_HALTED) and INTERNAL (no reason).
+// Every method that writes can also fail with DEADLINE_EXCEEDED or UNAVAILABLE
+// (SUBMIT_TIMEOUT), which mean "outcome unknown", never "refused". A refused
+// write changes nothing.
+//
+// Run order: ClaimRun, then CheckpointRun at steps 1, 2, 3, ..., then CloseRun.
+// To take a run over: GetRun, ClaimRun at the epoch it reports, then GetRun
+// with include_payload to resume from the last step. The epoch protects every
+// run write; holding a lease protects nothing by itself.
+service RecordsService {
+  // Put commits a record. Returns after the message is final and applied, so
+  // a following Get sees it.
+  //
+  // Authz: the caller's own account; denied as in the common errors.
+  // Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY; RESOURCE_EXHAUSTED: VALUE_TOO_LARGE; ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; ABORTED: VERSION_MISMATCH, ACCOUNT_DELETED; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE, CHAIN_SIZE_LIMIT
+  // Idempotent: yes (key: idempotency_key), the same collection, key, value and expected_version return the first result with replayed = true, even if the record has since changed or been deleted; any difference is IDEMPOTENCY_CONFLICT. The idempotency key is checked before the version.
+  // Ordering: of several puts at one expected_version exactly one is accepted; unary
+  // Compat: wire-compatible
+  rpc Put(PutRequest) returns (PutResponse);
+
+  // Get returns one record. A missing record, or one of another account,
+  // fails NOT_FOUND.
+  //
+  // Authz: the caller's own account; another account's record is NOT_FOUND.
+  // Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY; NOT_FOUND: NOT_FOUND
+  // Idempotent: yes, read only
+  // Ordering: n/a, unary
+  // Compat: wire-compatible
+  rpc Get(GetRequest) returns (GetResponse);
+
+  // List returns the caller's records in one collection, one page at a time,
+  // in key order (the default) or commit order.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY (malformed page_token, or one from the other order), INVALID_ORDER
+  // Idempotent: yes, read only
+  // Ordering: ascending bytewise key, or commit order: by block, then by position in the block, of the write that created the record. An overwrite keeps the record's place; a record deleted and created again goes to the end. Paging neither skips nor repeats a record that exists throughout. Unary.
+  // Compat: wire-compatible; a page may hold fewer than page_size records, so only an empty next_page_token means the end
+  rpc List(ListRequest) returns (ListResponse);
+
+  // DeleteCollection removes every record of one collection of the caller's
+  // account, and nothing else. It is NOT erasure: the sealed values stay in
+  // committed blocks under the account's key until DeleteAccount. A record
+  // created in the collection afterwards starts at version 1.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_COLLECTION; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE
+  // Idempotent: yes, an empty collection succeeds; a repeat also deletes records created since the first call. Idempotency keys are kept, so a retried Put from before the delete replays its first result and does not bring the record back.
+  // Ordering: applied before it returns; unary
+  // Compat: new
+  rpc DeleteCollection(DeleteCollectionRequest) returns (DeleteCollectionResponse);
+
+  // DeleteAccount erases every record, run, lease and idempotency key of the
+  // caller's account and destroys the account's key. Returns only after the
+  // erasure has been applied.
+  //
+  // Authz: the caller's own account. For the operator's service that is the operator account.
+  // Errors: the common errors; ALREADY_EXISTS: IDEMPOTENCY_CONFLICT (the key was first used by another account's delete); INVALID_ARGUMENT: INVALID_KEY
+  // Idempotent: yes, deleting an account with no data succeeds. With
+  // idempotency_key the first call erases and records itself under the key; a
+  // repeat with the same key returns that first height and erases nothing, so
+  // records written after the first delete survive. Without a key every call erases.
+  // Ordering: applied before it returns; unary
+  // Compat: wire-compatible
+  rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResponse);
+
+  // ClaimRun takes a run over and returns its new epoch. With expected_epoch 0
+  // it creates an absent run at epoch 1; otherwise it raises the epoch by one
+  // when expected_epoch is the recorded one. The recorded step is kept. Once a
+  // claim commits, no write under an older epoch commits after it.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_RUN; ABORTED: RUN_CLAIM_STALE (other epoch, absent run with a nonzero epoch, closed run, or epoch at its maximum); FAILED_PRECONDITION: FEATURE_NOT_ACTIVE
+  // Idempotent: no, a repeat cannot raise the epoch twice, but it fails RUN_CLAIM_STALE when the first call landed, and state cannot tell whose claim it was. After an unknown outcome call GetRun and claim again at the epoch it reports.
+  // Ordering: ignores leases; unary
+  // Compat: new
+  rpc ClaimRun(ClaimRunRequest) returns (ClaimRunResponse);
+
+  // CheckpointRun records the step, its payload hash and its payload together,
+  // all or nothing. Accepted only when the run is open, epoch is the recorded
+  // one and step is the recorded step + 1.
+  //
+  // Authz: the caller's own account.
+  // Errors, checked in this order: INVALID_ARGUMENT: INVALID_RUN; RESOURCE_EXHAUSTED: VALUE_TOO_LARGE; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE, CHAIN_SIZE_LIMIT; FAILED_PRECONDITION: RUN_FENCED (absent or closed run, or another epoch); ALREADY_EXISTS: RUN_STEP_COMMITTED (step at or below the recorded one); FAILED_PRECONDITION: RUN_STEP_GAP; ABORTED: ACCOUNT_DELETED
+  // Idempotent: no replay, but safe to repeat: a repeat of a step that landed fails RUN_STEP_COMMITTED with the recorded step and hash; when both equal the caller's own, the first call landed and it is a success
+  // Ordering: steps start at 1 and rise by one; unary
+  // Compat: new
+  rpc CheckpointRun(CheckpointRunRequest) returns (CheckpointRunResponse);
+
+  // CloseRun ends an open run at its recorded epoch. A closed run refuses
+  // every later claim, checkpoint and close. Its state and last payload stay
+  // readable.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_RUN; FAILED_PRECONDITION: RUN_FENCED (absent or closed run, or another epoch), FEATURE_NOT_ACTIVE
+  // Idempotent: no, a repeat of a close that landed fails RUN_FENCED; GetRun then shows closed = true at the caller's epoch
+  // Ordering: n/a, unary
+  // Compat: new
+  rpc CloseRun(CloseRunRequest) returns (CloseRunResponse);
+
+  // GetRun returns a run's recorded state and, on request, its latest payload,
+  // read together. An absent run is a success with epoch 0.
+  //
+  // Authz: the caller's own account; another account's run reads as absent.
+  // Errors: INVALID_ARGUMENT: INVALID_RUN; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE
+  // Idempotent: yes, read only
+  // Ordering: sees every write this node has already answered; unary
+  // Compat: new
+  rpc GetRun(GetRunRequest) returns (GetRunResponse);
+
+  // AcquireLease takes a lease that is absent, released or expired. When the
+  // caller's holder already has it, the call extends it. The expiry is the
+  // time of the block that grants it plus ttl_ms; no node's or client's clock
+  // decides it.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_LEASE; FAILED_PRECONDITION: LEASE_HELD (another holder, not expired), FEATURE_NOT_ACTIVE
+  // Idempotent: yes (key: name and holder), a repeat sets a new expiry
+  // Ordering: n/a, unary
+  // Compat: new
+  rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
+
+  // RenewLease extends a lease only while the caller's holder is still the
+  // recorded one. It succeeds after expiry as long as nobody else has taken
+  // the lease; it never takes a lease.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_LEASE; FAILED_PRECONDITION: LEASE_NOT_HELD (absent, released, or taken by another holder), FEATURE_NOT_ACTIVE
+  // Idempotent: yes (key: name and holder), a repeat sets a new expiry
+  // Ordering: n/a, unary
+  // Compat: new
+  rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
+
+  // ReleaseLease gives a lease up before its expiry.
+  //
+  // Authz: the caller's own account.
+  // Errors: INVALID_ARGUMENT: INVALID_LEASE; FAILED_PRECONDITION: LEASE_NOT_HELD (recorded for another holder), FEATURE_NOT_ACTIVE
+  // Idempotent: yes, an absent or already released lease succeeds; a repeat after someone else took it fails LEASE_NOT_HELD and leaves their lease intact
+  // Ordering: n/a, unary
+  // Compat: new
+  rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
+
+  // GetLease returns a lease and whether it is held as of the chain's time. An
+  // absent or released lease is a success with an empty holder.
+  //
+  // Authz: the caller's own account; another account's lease reads as absent.
+  // Errors: INVALID_ARGUMENT: INVALID_LEASE; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE
+  // Idempotent: yes, read only
+  // Ordering: sees every write this node has already answered; unary
+  // Compat: new
+  rpc GetLease(GetLeaseRequest) returns (GetLeaseResponse);
+}
+
+// ListOrder is the order List returns records in.
+enum ListOrder {
+  // Same as LIST_ORDER_KEY.
+  LIST_ORDER_UNSPECIFIED = 0;
+  // Ascending bytewise key.
+  LIST_ORDER_KEY = 1;
+  // The order in which the records were first committed.
+  LIST_ORDER_COMMIT = 2;
+}
+
+message PutRequest {
+  // Collection name, 1 to 128 bytes of [a-z0-9._-].
+  string collection = 1;
+  // Record key, 1 to 512 bytes, ordered bytewise in List.
+  string key = 2;
+  // Opaque value, at most 1048576 bytes. Never logged.
+  bytes value = 3;
+  // Client-chosen key that makes the put safe to retry, 1 to 128 bytes.
+  // Scoped to the caller's account. Remembered until the account is deleted.
+  string idempotency_key = 4;
+  // The version the record must have now. Unset means no condition; 0 means
+  // the record must not exist. A node older than this field ignores it and
+  // answers with version 0: treat that as an unconditional put.
+  optional uint64 expected_version = 5;
+}
+
+message PutResponse {
+  // Salted hash of the value, as committed on the chain.
+  bytes value_hash = 1;
+  // Height of the block that committed the message.
+  uint64 height = 2;
+  // True when this is the first result replayed for a repeated idempotency key.
+  bool replayed = 3;
+  // The version this put gave the record, 1 or more. 0 only from a node older
+  // than this field.
+  uint64 version = 4;
+}
+
+message GetRequest {
+  string collection = 1;
+  string key = 2;
+}
+
+message GetResponse {
+  bytes value = 1;
+  bytes value_hash = 2;
+  // Height of the block that committed the current value.
+  uint64 height = 3;
+  // 1 when created, one higher on each accepted put.
+  uint64 version = 4;
+}
+
+message ListRequest {
+  string collection = 1;
+  // Only keys that start with this prefix are returned. Empty means all. Must
+  // be empty with LIST_ORDER_COMMIT.
+  string key_prefix = 2;
+  // Default 100, clamped to 500. A page also ends at 4 MiB of keys and values,
+  // but always holds at least one record when any is left.
+  int32 page_size = 3;
+  // Opaque token from a previous response; empty for the first page. Valid
+  // only with the same collection, key_prefix and order.
+  string page_token = 4;
+  // An unknown value is refused.
+  ListOrder order = 5;
+}
+
+message ListResponse {
+  repeated Record records = 1;
+  // Empty on the last page, and only there.
+  string next_page_token = 2;
+}
+
+message Record {
+  string key = 1;
+  bytes value = 2;
+  bytes value_hash = 3;
+  uint64 height = 4;
+  // 1 when created, one higher on each accepted put.
+  uint64 version = 5;
+}
+
+message DeleteCollectionRequest {
+  // Collection name, 1 to 128 bytes of [a-z0-9._-].
+  string collection = 1;
+}
+
+message DeleteCollectionResponse {
+  // Height of the block that committed the delete message.
+  uint64 height = 1;
+}
+
+message DeleteAccountRequest {
+  // Client-chosen key, 1 to 128 bytes, that makes the delete safe to retry. Empty means no key.
+  // The key is not scoped by account: a key already used by another account's delete is
+  // IDEMPOTENCY_CONFLICT and erases nothing. A node older than this field ignores it and erases
+  // on every call: treat that as unkeyed.
+  string idempotency_key = 1;
+}
+
+message DeleteAccountResponse {
+  // Height of the block that committed the delete message.
+  uint64 height = 1;
+}
+
+message ClaimRunRequest {
+  // Caller-chosen run id, 1 to 64 bytes. Public in blocks.
+  string run_id = 1;
+  // The recorded epoch, or 0 to create an absent run.
+  uint64 expected_epoch = 2;
+}
+
+message ClaimRunResponse {
+  // The epoch this claim recorded, expected_epoch + 1.
+  uint64 epoch = 1;
+  // The run's recorded step, 0 before the first checkpoint. The next
+  // checkpoint is step + 1.
+  uint64 step = 2;
+  // Height of the block that committed the claim.
+  uint64 height = 3;
+}
+
+message CheckpointRunRequest {
+  string run_id = 1;
+  // The epoch the caller's claim returned.
+  uint64 epoch = 2;
+  // 1 for the first checkpoint of a run.
+  uint64 step = 3;
+  // Opaque payload, at most 1048576 bytes; may be empty. Never logged. It
+  // replaces the previous step's payload as the run's latest.
+  bytes payload = 4;
+}
+
+message CheckpointRunResponse {
+  // Height of the block that committed the checkpoint.
+  uint64 height = 1;
+}
+
+message CloseRunRequest {
+  string run_id = 1;
+  // The epoch the caller's claim returned.
+  uint64 epoch = 2;
+}
+
+message CloseRunResponse {
+  // Height of the block that committed the close.
+  uint64 height = 1;
+}
+
+message GetRunRequest {
+  string run_id = 1;
+  // Also return the latest payload. Without it only the state is returned.
+  bool include_payload = 2;
+}
+
+message GetRunResponse {
+  // 0 when the run is absent; every other field is then empty.
+  uint64 epoch = 1;
+  // The last committed step, 0 before the first checkpoint.
+  uint64 step = 2;
+  bool closed = 3;
+  // SHA-256 of the latest payload as the caller sent it, 32 bytes; empty
+  // before the first checkpoint. Not the salted hash that is on the chain.
+  bytes payload_sha256 = 4;
+  // The latest payload. Set only with include_payload and step 1 or more.
+  bytes payload = 5;
+}
+
+message AcquireLeaseRequest {
+  // Lease name, 1 to 512 bytes. Public in blocks.
+  string name = 1;
+  // Who takes it, 1 to 128 bytes. Use a value unique to the process: two
+  // processes with one holder name share the lease. Public in blocks.
+  string holder = 2;
+  // Requested duration in milliseconds, 1000 to 86400000. Expiry has block
+  // granularity, so allow for several block intervals.
+  uint32 ttl_ms = 3;
+}
+
+message AcquireLeaseResponse {
+  // Time of the granting block plus ttl_ms. Chain time: a local clock may differ.
+  google.protobuf.Timestamp expires_at = 1;
+  // Height of the block that granted the lease.
+  uint64 height = 2;
+}
+
+message RenewLeaseRequest {
+  string name = 1;
+  string holder = 2;
+  // As in AcquireLeaseRequest.
+  uint32 ttl_ms = 3;
+}
+
+message RenewLeaseResponse {
+  // Time of the renewing block plus ttl_ms.
+  google.protobuf.Timestamp expires_at = 1;
+  // Height of the block that renewed the lease.
+  uint64 height = 2;
+}
+
+message ReleaseLeaseRequest {
+  string name = 1;
+  string holder = 2;
+}
+
+message ReleaseLeaseResponse {
+  // Height of the block that committed the release.
+  uint64 height = 1;
+}
+
+message GetLeaseRequest {
+  string name = 1;
+}
+
+message GetLeaseResponse {
+  // The recorded holder, kept after expiry until someone takes the lease.
+  // Empty when the lease is absent or released.
+  string holder = 1;
+  // Unset when the lease is absent or released.
+  google.protobuf.Timestamp expires_at = 2;
+  // True when holder is set and chain_time is before expires_at.
+  bool held = 3;
+  // The chain time this answer was judged at. It advances only with blocks.
+  google.protobuf.Timestamp chain_time = 4;
+}

@@ -1,0 +1,96 @@
+syntax = "proto3";
+
+// Wire projection of the trusted relay pool's EXTERNAL, client-facing query interface
+// (api-contracts.md "## trusted-relay-pool § Client-facing query interface (external)" and
+// this task's amendment 01-design/api-contracts.md §7). Message shapes mirror the frozen Go
+// contract in canopy-core/machina/relay/api (api.QueryRequest / api.QueryResponse /
+// api.RankedChunk) field-for-field.
+//
+// Transport: Connect-RPC. The generated relayv1connect.NewRelayQueryServiceHandler serves the
+// Connect protocol, gRPC and gRPC-Web simultaneously off a single mount, which is why this hop
+// is Connect-RPC rather than a hand-rolled HTTP handler — it matches the internal
+// corpus.query.v1 hop's own transport, giving one pattern for both hops and no bespoke
+// protocol-negotiation code.
+//
+// This surface is the ONLY externally reachable query path in the system: no client may call a
+// retrieval node's corpus.query.v1 directly. The request is self-authenticating — `signature`
+// is an ed25519 signature, verified under `public_key`, over
+// canonical(org_id, collection_id, query, top_k, nonce, expiry). The relay then authorizes the
+// signer: either `public_key` is the org owner (sha256(public_key) == org_id), which may query
+// any collection of the org, or it is a READ-ONLY key the owner granted on-chain
+// (MessageReadKeyGrant) that is unexpired and covers `collection_id`. Anything else is
+// rejected (PERMISSION_DENIED; a malformed or non-verifying signature is also rejected). There
+// is no session, bearer token, or API key on this surface.
+package corpus.relay.v1;
+
+option go_package = "github.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1";
+
+// RelayQueryService is the relay pool's inbound, client-facing query interface. Implemented by
+// a relay-enabled corpus node (relay.enabled=true) on its own relay listener, separate from the
+// node's internal corpus.query.v1 listener.
+service RelayQueryService {
+  // Query executes exactly one retrieval pass against exactly one collection via exactly one
+  // relay hop, and returns the selected node's signed, ranked result set. No fan-out, no
+  // multi-hop, no client-visible retry semantics; node selection is the relay's decision and is
+  // never influenced by the request.
+  rpc Query(QueryRequest) returns (QueryResponse) {}
+}
+
+// Mirrors api.QueryRequest field-for-field.
+message QueryRequest {
+  bytes  org_id        = 1;  // 32 bytes, hash(creator_pubkey); the tenant this query is scoped to
+  string collection_id = 2;  // scoped under org_id; exactly one per query
+  string query         = 3;  // raw query text; the retrieval node embeds it
+  uint32 top_k         = 4;  // 1..MaxTopK; final result count after rerank
+  bytes  signature     = 5;  // 64 bytes, ed25519 over
+                              // canonical(org_id, collection_id, query, top_k, nonce, expiry)
+  bytes  nonce         = 6;  // 32 bytes
+  int64  expiry        = 7;  // unix seconds; request-level replay window
+  // 32 bytes, ed25519 public key of the signer; `signature` is verified under it. The org owner
+  // (sha256(public_key) == org_id) or a read key granted on-chain for org_id and this
+  // collection_id. Required; not part of the signed preimage.
+  bytes  public_key    = 8;
+  // The canonical metadata filter bytes (see the docfilter encoding); empty means unfiltered.
+  // When non-empty it is appended to the signed preimage as uvarint(len)+bytes, so the signature
+  // binds it; an unfiltered request signs the same bytes as before. A filter narrows hits by
+  // document metadata and proves nothing about matching chunks that were omitted: results are not
+  // an exhaustive match set.
+  bytes  metadata_filter = 9;
+  // Ask the node to run its cross-encoder rerank pass; false (absent) skips it. When true a
+  // single 0x01 byte is appended to the signed preimage after the optional filter suffix, so the
+  // signature binds it; a request with rerank false signs the same bytes as before.
+  bool   rerank = 10;
+}
+
+// Mirrors api.QueryResponse field-for-field.
+message QueryResponse {
+  string api_version           = 1;  // "v1"
+  bytes  query_hash            = 2;  // 32 bytes; canonical hash of the request — the dedupe and
+                                      // correlation key everywhere
+  repeated RankedChunk results = 3;  // len <= top_k, descending score
+  bytes  served_by             = 4;  // 20 bytes; the retrieval node the relay selected (the
+                                      // local node on the default path, the winning remote
+                                      // candidate after a reroute — indistinguishable by design)
+  int64  served_at             = 5;  // unix milliseconds
+  bytes  node_sig              = 6;  // 64 bytes; node's signature over (query_hash, result_hash)
+  bytes  relay_address         = 7;  // 20 bytes; which pool member handled it
+}
+
+// Mirrors api.RankedChunk field-for-field.
+message RankedChunk {
+  bytes  chunk_hash  = 1;  // 32 bytes; client-verifiable against the on-chain chunk manifest
+  float  score       = 2;
+  bool   provisional = 3;  // CheckTx-admitted, not yet finalized — surfaced, not hidden
+  bytes  payload     = 4;  // ciphertext for access_restricted chunks; plaintext otherwise
+  bytes  document_id = 5;  // 32 bytes; the live document this hit was served for
+  string external_id = 6;  // chunk external id from that document's manifest; empty when none
+  // The document's canonical metadata encoding; empty when committed without metadata and when
+  // the catalog holds a different version than the hit.
+  bytes  metadata    = 7;
+  // The document version the hit was served from.
+  uint64 document_version = 8;
+  // 32 bytes; the chain transaction hash of the commit of (document_id, document_version): fetch
+  // that commit from a chain RPC and check `metadata` against its metadata hash. Empty exactly
+  // when the catalog holds no record of that version.
+  bytes  commit_tx_hash = 9;
+}

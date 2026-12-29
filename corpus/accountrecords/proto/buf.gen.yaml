@@ -1,0 +1,14 @@
+version: v2
+# Regenerate with: cd proto && buf generate
+# (requires protoc-gen-go and protoc-gen-connect-go on PATH)
+managed:
+  enabled: false
+plugins:
+  - local: protoc-gen-go
+    out: ../gen
+    opt: paths=source_relative
+  - local: protoc-gen-connect-go
+    out: ../gen
+    opt:
+      - paths=source_relative
+      - package_suffix=

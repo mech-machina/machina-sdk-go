@@ -1,0 +1,22 @@
+version: v2
+# Regenerate with: cd proto && buf generate
+# (requires protoc-gen-go, protoc-gen-connect-go and protoc-gen-doc on PATH; protoc-gen-doc
+# is the pseudomuto/protoc-gen-doc binary -- `go install
+# github.com/pseudomuto/protoc-gen-doc/cmd/protoc-gen-doc@v1.5.1` -- not the go/protobuf
+# toolchain's own protoc-gen-go)
+plugins:
+  - local: protoc-gen-go
+    out: ../gen
+    opt: paths=source_relative
+  - local: protoc-gen-connect-go
+    out: ../gen
+    opt: paths=source_relative
+  # External-developer API reference, generated straight from this proto's own doc comments
+  # (relay.proto is the only client-facing wire contract machina exposes -- see its own file
+  # header comment). Markdown so it renders as-is on GitHub/GitLab with no build step; paired
+  # with the hand-written docs/external-api/quickstart.md, which shows a worked, signed
+  # request/response example this reference alone can't (protoc-gen-doc documents shape, not
+  # usage).
+  - local: protoc-gen-doc
+    out: ../../../docs/external-api
+    opt: markdown,reference.md
