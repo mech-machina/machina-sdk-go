@@ -105,8 +105,9 @@ type QueryRequest struct {
 	// fault (docfilter.ErrMalformed) is returned as a ReasonMalformedRequest *Error before any
 	// request is sent.
 	Filter docfilter.Filter
-	// Rerank asks the node to run its cross-encoder rerank pass; the zero value skips it. When
-	// true it is sent as rerank and a single 0x01 byte is signed after the filter suffix.
+	// Rerank is reserved for a rerank pass and currently without effect: the node returns the same
+	// hits, order and scores as without it. Leave it false. When true it is sent as rerank and a
+	// single 0x01 byte is signed after the filter suffix.
 	Rerank bool
 }
 

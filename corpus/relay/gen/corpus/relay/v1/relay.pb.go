@@ -64,9 +64,10 @@ type QueryRequest struct {
 	// document metadata and proves nothing about matching chunks that were omitted: results are not
 	// an exhaustive match set.
 	MetadataFilter []byte `protobuf:"bytes,9,opt,name=metadata_filter,json=metadataFilter,proto3" json:"metadata_filter,omitempty"`
-	// Ask the node to run its cross-encoder rerank pass; false (absent) skips it. When true a
-	// single 0x01 byte is appended to the signed preimage after the optional filter suffix, so the
-	// signature binds it; a request with rerank false signs the same bytes as before.
+	// Reserved for a rerank pass and currently without effect: the node accepts it and returns the
+	// same hits, order and scores as without it. Leave it false. When true a single 0x01 byte is
+	// appended to the signed preimage after the optional filter suffix, so the signature binds it;
+	// a request with rerank false signs the same bytes as before.
 	Rerank        bool `protobuf:"varint,10,opt,name=rerank,proto3" json:"rerank,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
