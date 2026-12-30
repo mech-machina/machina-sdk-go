@@ -23,7 +23,7 @@ syntax = "proto3";
 // is no session, bearer token, or API key on this surface.
 package corpus.relay.v1;
 
-option go_package = "github.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1";
+option go_package = "github.com/mech-machina/machina-sdk-go/corpus/relay/gen/corpus/relay/v1;relayv1";
 
 // RelayQueryService is the relay pool's inbound, client-facing query interface. Implemented by
 // a relay-enabled corpus node (relay.enabled=true) on its own relay listener, separate from the

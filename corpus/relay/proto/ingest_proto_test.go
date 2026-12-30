@@ -28,7 +28,7 @@ func TestIngestProto_ServiceShape(t *testing.T) {
 	if n := len(regexp.MustCompile(`(?m)^\s*rpc `).FindAllString(src, -1)); n != 10 {
 		t.Errorf("rpc count = %d, want 10", n)
 	}
-	if !regexp.MustCompile(`go_package = "github.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1"`).MatchString(src) {
+	if !regexp.MustCompile(`go_package = "github.com/mech-machina/machina-sdk-go/corpus/relay/gen/corpus/relay/v1;relayv1"`).MatchString(src) {
 		t.Error("go_package differs from relay.proto's")
 	}
 	if regexp.MustCompile(`(?m)^import `).MatchString(src) {

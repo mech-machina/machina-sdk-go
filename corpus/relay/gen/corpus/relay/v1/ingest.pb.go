@@ -1686,7 +1686,7 @@ const file_corpus_relay_v1_ingest_proto_rawDesc = "" +
 	"\fGetChainInfo\x12$.corpus.relay.v1.GetChainInfoRequest\x1a%.corpus.relay.v1.GetChainInfoResponse\"\x00\x12`\n" +
 	"\rListDocuments\x12%.corpus.relay.v1.ListDocumentsRequest\x1a&.corpus.relay.v1.ListDocumentsResponse\"\x00\x12c\n" +
 	"\x0eCountDocuments\x12&.corpus.relay.v1.CountDocumentsRequest\x1a'.corpus.relay.v1.CountDocumentsResponse\"\x00\x12Z\n" +
-	"\vGetDocument\x12#.corpus.relay.v1.GetDocumentRequest\x1a$.corpus.relay.v1.GetDocumentResponse\"\x00BFZDgithub.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1b\x06proto3"
+	"\vGetDocument\x12#.corpus.relay.v1.GetDocumentRequest\x1a$.corpus.relay.v1.GetDocumentResponse\"\x00BQZOgithub.com/mech-machina/machina-sdk-go/corpus/relay/gen/corpus/relay/v1;relayv1b\x06proto3"
 
 var (
 	file_corpus_relay_v1_ingest_proto_rawDescOnce sync.Once

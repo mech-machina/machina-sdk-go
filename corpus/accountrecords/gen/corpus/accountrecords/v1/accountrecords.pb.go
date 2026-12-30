@@ -1805,7 +1805,7 @@ const file_corpus_accountrecords_v1_accountrecords_proto_rawDesc = "" +
 	"\n" +
 	"RenewLease\x12+.corpus.accountrecords.v1.RenewLeaseRequest\x1a,.corpus.accountrecords.v1.RenewLeaseResponse\x12m\n" +
 	"\fReleaseLease\x12-.corpus.accountrecords.v1.ReleaseLeaseRequest\x1a..corpus.accountrecords.v1.ReleaseLeaseResponse\x12a\n" +
-	"\bGetLease\x12).corpus.accountrecords.v1.GetLeaseRequest\x1a*.corpus.accountrecords.v1.GetLeaseResponseBaZ_github.com/mech-machina/corpus/pkg/accountrecords/gen/corpus/accountrecords/v1;accountrecordsv1b\x06proto3"
+	"\bGetLease\x12).corpus.accountrecords.v1.GetLeaseRequest\x1a*.corpus.accountrecords.v1.GetLeaseResponseBlZjgithub.com/mech-machina/machina-sdk-go/corpus/accountrecords/gen/corpus/accountrecords/v1;accountrecordsv1b\x06proto3"
 
 var (
 	file_corpus_accountrecords_v1_accountrecords_proto_rawDescOnce sync.Once

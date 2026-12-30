@@ -13,7 +13,7 @@ syntax = "proto3";
 // are idempotent by tx hash, so a retry with the same signed txs returns the committed result.
 package corpus.relay.v1;
 
-option go_package = "github.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1";
+option go_package = "github.com/mech-machina/machina-sdk-go/corpus/relay/gen/corpus/relay/v1;relayv1";
 
 // IngestService is the relay pool's inbound write, status and collection interface. Served on the
 // relay's Connect listener beside RelayQueryService; unary RPCs only.

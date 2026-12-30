@@ -4,7 +4,7 @@ package corpus.accountrecords.v1;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/mech-machina/corpus/pkg/accountrecords/gen/corpus/accountrecords/v1;accountrecordsv1";
+option go_package = "github.com/mech-machina/machina-sdk-go/corpus/accountrecords/gen/corpus/accountrecords/v1;accountrecordsv1";
 
 // RecordsService stores opaque per-account records, run fences and leases.
 // The account is never a request field: the server takes it from the verified

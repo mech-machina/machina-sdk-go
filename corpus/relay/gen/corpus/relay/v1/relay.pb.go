@@ -426,7 +426,7 @@ const file_corpus_relay_v1_relay_proto_rawDesc = "" +
 	"\x10document_version\x18\b \x01(\x04R\x0fdocumentVersion\x12$\n" +
 	"\x0ecommit_tx_hash\x18\t \x01(\fR\fcommitTxHash2]\n" +
 	"\x11RelayQueryService\x12H\n" +
-	"\x05Query\x12\x1d.corpus.relay.v1.QueryRequest\x1a\x1e.corpus.relay.v1.QueryResponse\"\x00BFZDgithub.com/mech-machina/corpus/pkg/relay/gen/corpus/relay/v1;relayv1b\x06proto3"
+	"\x05Query\x12\x1d.corpus.relay.v1.QueryRequest\x1a\x1e.corpus.relay.v1.QueryResponse\"\x00BQZOgithub.com/mech-machina/machina-sdk-go/corpus/relay/gen/corpus/relay/v1;relayv1b\x06proto3"
 
 var (
 	file_corpus_relay_v1_relay_proto_rawDescOnce sync.Once

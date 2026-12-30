@@ -16,7 +16,8 @@ plugins:
   # header comment). Markdown so it renders as-is on GitHub/GitLab with no build step; paired
   # with the hand-written docs/external-api/quickstart.md, which shows a worked, signed
   # request/response example this reference alone can't (protoc-gen-doc documents shape, not
-  # usage).
+  # usage). Those docs live in the corpus repo, so this needs its checkout at ../../platform/corpus
+  # from this repo's root; commit the regenerated reference.md there.
   - local: protoc-gen-doc
-    out: ../../../docs/external-api
+    out: ../../../../../platform/corpus/docs/external-api
     opt: markdown,reference.md
