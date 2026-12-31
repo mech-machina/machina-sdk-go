@@ -1,0 +1,286 @@
+syntax = "proto3";
+
+// Design draft of Conduit's grant-management network contract (api-contracts.md is the behaviour
+// source of truth; this file is its machine-readable schema). Codegen copies it unchanged to
+// proto/conduit/permission/v1/permission.proto.
+//
+// Transport: Connect-RPC (connectrpc.com/connect). The generated
+// permissionv1.NewPermissionServiceHandler (the Connect code is generated into package permissionv1
+// itself) serves the Connect protocol, gRPC and gRPC-Web off one mount. Unary RPCs only.
+//
+// Authentication: every RPC but SetGrantable takes a request the owner signed with one of its
+// device keys: the Machina-Public-Key, -Audience, -Expiry, -Nonce and -Signature headers of
+// github.com/mech-machina/machina-go/rpc/callerauth, with Machina-Account when the key is not the
+// account's first. The owner those RPCs act for is that account (40 lowercase hex characters), never a
+// request field. The key must be registered for the account on the Settlement chain; when the chain
+// cannot be read the request is UNAVAILABLE (REGISTRY_UNAVAILABLE). SetGrantable requires an operator
+// token in the "Authorization: Bearer <token>" header. ListDecisions and GetToolUsage alone also take a run
+// token there, for that token's own run. A missing or invalid credential, or both kinds
+// at once, is UNAUTHENTICATED; a valid token of another kind is PERMISSION_DENIED. Neither reads or
+// writes any store.
+//
+// Errors use Connect/gRPC status codes with a google.rpc.ErrorInfo detail (domain
+// "conduit.permission.v1" and a stable reason from api-contracts.md). Messages name the refused
+// field; they never echo a token, a key, an internal cause or another owner's data.
+package conduit.permission.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/mech-machina/machina-sdk-go/conduit/gen/conduit/permission/v1;permissionv1";
+
+// PermissionService lets a run owner manage which tools each of its runs and agents may call
+// through Conduit, and read back the call decisions Conduit made for that owner.
+service PermissionService {
+  // GrantTools sets the grant of (owner, subject) to exactly `tools`, replacing any earlier grant of
+  // that subject. Idempotent: repeating a request leaves the same grant. A tool need not be
+  // registered. Every tool must be one an operator lets the subject be granted (SetGrantable), else
+  // PERMISSION_DENIED with reason TOOL_NOT_ALLOWED. Nothing is written when the request is refused.
+  // The owner's own calls are made as agent "_owner", which the owner grants like any agent.
+  rpc GrantTools(GrantToolsRequest) returns (GrantToolsResponse) {}
+
+  // RevokeGrant removes the grant of (owner, subject). Idempotent: revoking a subject with no
+  // grant succeeds. A revoked grant never allows a call and is never listed.
+  rpc RevokeGrant(RevokeGrantRequest) returns (RevokeGrantResponse) {}
+
+  // ListGrants pages the owner's live grants, ordered by (subject kind, subject id)
+  // ascending (kind by enum number, id byte-wise). Read-only and safe to retry.
+  rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse) {}
+
+  // ListDecisions pages the owner's call decisions in the order Conduit recorded them
+  // (oldest first), optionally for one run. A run token may call it too and reads only its own run's
+  // decisions: run_id must then name that run. Read-only and safe to retry.
+  rpc ListDecisions(ListDecisionsRequest) returns (ListDecisionsResponse) {}
+
+  // GetDecision returns the owner's one decision record with call_id. Read-only and safe to
+  // retry. A call_id that is absent or belongs to another owner is NOT_FOUND, indistinguishable
+  // from each other.
+  rpc GetDecision(GetDecisionRequest) returns (GetDecisionResponse) {}
+
+  // GetToolUsage totals the owner's sent calls per tool, optionally for one run. A run token may call
+  // it too and reads only its own run's totals: run_id must then name that run. Read-only and safe to
+  // retry.
+  rpc GetToolUsage(GetToolUsageRequest) returns (GetToolUsageResponse) {}
+
+  // SetGrantable sets the tools of one namespace every owner may grant to exactly the two lists;
+  // operator token only. Idempotent; other namespaces are untouched. Of a namespace never set, or set
+  // to no tools, nothing may be granted. It applies to grants already stored: a call of a tool that is
+  // no longer grantable is refused.
+  rpc SetGrantable(SetGrantableRequest) returns (SetGrantableResponse) {}
+}
+
+// SetGrantableRequest sets what owners may grant of one namespace.
+message SetGrantableRequest {
+  // Required: a server name, as in ToolRef.
+  string namespace = 1;
+  // Tool names any subject may be granted. 0-256 entries, none repeated here or in owner_tools. The
+  // order is not significant.
+  repeated string agent_tools = 2;
+  // Tool names only agent "_owner", the owner itself, may be granted. 0-256 entries, none repeated.
+  repeated string owner_tools = 3;
+}
+
+// SetGrantableResponse carries the lists as stored, each ordered byte-wise.
+message SetGrantableResponse {
+  repeated string agent_tools = 1;
+  repeated string owner_tools = 2;
+}
+
+// SubjectKind says whether a grant applies to one run or to one agent. The kind is part of the
+// grant's identity: a grant to agent "x" never applies to run "x".
+enum SubjectKind {
+  // Not set. Refused on input (INVALID_SUBJECT). Never sent by the server.
+  SUBJECT_KIND_UNSPECIFIED = 0;
+  // The subject id is a run id (the run claim of a run token).
+  SUBJECT_KIND_RUN = 1;
+  // The subject id is an agent id (the agent claim of a run token).
+  SUBJECT_KIND_AGENT = 2;
+}
+
+// Subject names who a grant applies to.
+message Subject {
+  // Required; SUBJECT_KIND_UNSPECIFIED or an unknown value is refused.
+  SubjectKind kind = 1;
+  // Required: 1-128 bytes of valid UTF-8 with no control characters. Compared byte for byte.
+  string id = 2;
+}
+
+// ToolRef names one tool exactly. Matching is by equal bytes: no wildcard, no prefix, no case
+// folding, no Unicode normalization.
+message ToolRef {
+  // A server name (a DNS label: 1-63 of [a-z0-9-], first and last a letter or digit).
+  // "_registered" is refused: registered tools cannot be granted.
+  string namespace = 1;
+  // 1-256 bytes of valid UTF-8; any characters, "/" included.
+  string name = 2;
+}
+
+// Grant is one live grant of the owner.
+message Grant {
+  // Who the grant applies to.
+  Subject subject = 1;
+  // The granted tools, ordered by (namespace, name) ascending byte-wise; 1-256 entries, no repeat.
+  repeated ToolRef tools = 2;
+}
+
+// GrantToolsRequest sets one subject's tool set.
+message GrantToolsRequest {
+  // Required.
+  Subject subject = 1;
+  // Required: 1-256 entries, no ToolRef repeated. The order is not significant.
+  repeated ToolRef tools = 2;
+}
+
+// GrantToolsResponse carries the grant as stored.
+message GrantToolsResponse {
+  // The stored grant; tools sorted as in Grant.
+  Grant grant = 1;
+}
+
+// RevokeGrantRequest names the subject whose grant is removed.
+message RevokeGrantRequest {
+  // Required.
+  Subject subject = 1;
+}
+
+// RevokeGrantResponse is empty: revoking succeeds whether or not a grant existed.
+message RevokeGrantResponse {}
+
+// ListGrantsRequest pages the owner's live grants.
+message ListGrantsRequest {
+  // 0 means 50; values above 100 are clamped to 100.
+  uint32 page_size = 1;
+  // Opaque; empty for the first page; otherwise the next_page_token of an earlier response.
+  string page_token = 2;
+}
+
+// ListGrantsResponse is one page of live grants.
+message ListGrantsResponse {
+  // Ordered by (subject kind, subject id): kind by enum number, id byte-wise.
+  repeated Grant grants = 1;
+  // Empty when no live grant of the owner sorts after this page at the time of the call.
+  string next_page_token = 2;
+}
+
+// DecisionOutcome says whether Conduit allowed the call.
+enum DecisionOutcome {
+  // Never sent by the server. Clients treat it and any unrecognised value as refused.
+  DECISION_OUTCOME_UNSPECIFIED = 0;
+  // The call was permitted; usage says whether it was sent.
+  DECISION_OUTCOME_ALLOWED = 1;
+  // The call was refused.
+  DECISION_OUTCOME_REFUSED = 2;
+}
+
+// DecisionReason is why Conduit decided as it did. Closed set; a new value is a contract change.
+// Clients treat an unrecognised value as an unexplained refusal.
+enum DecisionReason {
+  // Never sent by the server.
+  DECISION_REASON_UNSPECIFIED = 0;
+  // Allowed: a live grant for the run named the tool.
+  DECISION_REASON_GRANTED_TO_RUN = 1;
+  // Allowed: no run grant named the tool, a live grant for the agent did.
+  DECISION_REASON_GRANTED_TO_AGENT = 2;
+  // Refused: no live grant for the run or the agent named the tool.
+  DECISION_REASON_NOT_GRANTED = 3;
+  // Refused: the tool is in the reserved namespace "_registered", which is never callable
+  // through Conduit's call path.
+  DECISION_REASON_RESERVED_NAMESPACE = 4;
+  // Refused: the store read or the decision append failed; fail closed.
+  DECISION_REASON_CHECK_FAILED = 5;
+}
+
+// Usage is what a sent call consumed.
+message Usage {
+  // Tool calls sent; 1.
+  int64 units = 1;
+  // Cost in whole Settlement units; 0 until tools are priced.
+  int64 cost = 2;
+}
+
+// Decision is one recorded call decision of the owner. It holds no arguments or results,
+// only their SHA-256 hashes, and never the token or grant contents.
+message Decision {
+  // The run that asked to call the tool (the run claim of its run token).
+  string run_id = 1;
+  // The agent of that run (the agent claim of its run token).
+  string agent_id = 2;
+  // The tool the run asked to call.
+  ToolRef tool = 3;
+  // Allowed or refused; never UNSPECIFIED.
+  DecisionOutcome outcome = 4;
+  // Why; consistent with outcome. Never UNSPECIFIED.
+  DecisionReason reason = 5;
+  // When Conduit decided, from Conduit's clock, UTC.
+  google.protobuf.Timestamp decide_time = 6;
+  // Id of the record; equals CallToolResponse.call_id. Always set.
+  string call_id = 7;
+  // SHA-256, 64 lowercase hex characters, of the arguments text as received; an empty text hashes
+  // as "{}". Set on every record.
+  string arguments_sha256 = 8;
+  // SHA-256, same form, of the text returned to the caller. Empty when no result was returned or
+  // recorded.
+  string result_sha256 = 9;
+  // Present when a tool call was sent to the tool server; absent otherwise.
+  Usage usage = 10;
+}
+
+// ListDecisionsRequest pages the owner's decisions in recorded order.
+message ListDecisionsRequest {
+  // 0 means 100; values above 500 are clamped to 500.
+  uint32 page_size = 1;
+  // Opaque; empty for the first page; otherwise the next_page_token of an earlier response made
+  // with the same run_id.
+  string page_token = 2;
+  // In a signed request an optional filter: empty means every run of the owner; otherwise 1-128 bytes
+  // of valid UTF-8 with no control characters, and only that run's decisions are returned. With a run
+  // token it is required and must equal the token's run; empty or another run is INVALID_ARGUMENT
+  // (INVALID_RUN_ID). Never an identity: it can only narrow the caller's own decisions.
+  string run_id = 3;
+}
+
+// ListDecisionsResponse is one page of decisions, oldest first.
+message ListDecisionsResponse {
+  // In the order Conduit recorded them.
+  repeated Decision decisions = 1;
+  // Empty when no further matching decision was recorded at the time of the call.
+  string next_page_token = 2;
+}
+
+// GetDecisionRequest names one decision of the owner.
+message GetDecisionRequest {
+  // The call_id of a Decision, equal to CallToolResponse.call_id. Non-empty, 1-128 bytes of valid
+  // UTF-8 with no control characters.
+  string call_id = 1;
+}
+
+// GetDecisionResponse carries the one decision the request named.
+message GetDecisionResponse {
+  // The full record, as ListDecisions returns it.
+  Decision decision = 1;
+}
+
+// GetToolUsageRequest asks for the owner's totals per tool.
+message GetToolUsageRequest {
+  // As ListDecisionsRequest.run_id: in a signed request an optional filter, empty meaning every run of
+  // the owner; with a run token required and equal to the token's run.
+  string run_id = 1;
+}
+
+// ToolUsage is what the owner's sent calls of one tool consumed.
+message ToolUsage {
+  // The tool called.
+  ToolRef tool = 1;
+  // Calls sent to the tool; at least 1.
+  int64 calls = 2;
+  // Sum of the calls' Usage.units.
+  int64 units = 3;
+  // Sum of the calls' Usage.cost, in whole Settlement units; 0 until tools are priced.
+  int64 cost = 4;
+}
+
+// GetToolUsageResponse carries every total; it is not paged.
+message GetToolUsageResponse {
+  // One entry per tool with a sent call, ordered by (namespace, name) ascending byte-wise. Refused and
+  // unsent calls are not counted.
+  repeated ToolUsage usage = 1;
+}

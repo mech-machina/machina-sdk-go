@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+// Design draft of Conduit's tool-call network contract (api-contracts.md is the behaviour source of
+// truth; this file is its machine-readable schema). Codegen copies it unchanged to
+// proto/conduit/call/v1/call.proto.
+//
+// Transport: Connect-RPC (connectrpc.com/connect). The generated callv1.NewCallServiceHandler (the
+// Connect code is generated into package callv1 itself) serves the Connect protocol, gRPC and
+// gRPC-Web off one mount. Unary RPCs only.
+//
+// Authentication: every RPC requires a run token in the "Authorization: Bearer <token>" header
+// (token format: conduit.permission.v1's api-contracts.md, "Token wire format", reused unchanged), or
+// its owner's signature (Machina-Signature, see conduit.permission.v1), never both. The owner, run and
+// agent a call acts for are the token's claims, or the signing owner as run and agent "_owner"; they
+// are never a request field: no request message has an owner, run or agent field, and an unknown JSON
+// field is discarded. A missing or invalid token or signature is UNAUTHENTICATED; a valid token of
+// another kind is PERMISSION_DENIED. Neither contacts a tool.
+//
+// Errors use Connect/gRPC status codes with a google.rpc.ErrorInfo detail (domain
+// "conduit.call.v1" and a stable reason from api-contracts.md). Messages name only the requested
+// tool and, for invalid arguments, JSON Pointer locations and schema rules; they never echo a token,
+// a grant, an argument value, a result, a server address or an internal cause.
+package conduit.call.v1;
+
+option go_package = "github.com/mech-machina/machina-sdk-go/conduit/gen/conduit/call/v1;callv1";
+
+// CallService forwards one tool call from an agent run to the MCP server that provides the tool,
+// after checking the run's grant and the tool's input schema.
+service CallService {
+  // CallTool calls one tool for the token's run. In order: authenticate the run token; check and
+  // record the permission decision; look up the live tool and its server's address; validate the
+  // arguments against the tool's input schema; send one MCP tools/call to the stored address and
+  // return its result. An ungranted call is PERMISSION_DENIED (TOOL_NOT_GRANTED) whatever tool it
+  // names, registered or not, and never reaches a server.
+  //
+  // Not idempotent: every request records one decision and, when allowed and valid, sends one
+  // tools/call; conduit dedupes nothing. A retry is safe only for a tool whose registry class is
+  // TOOL_CLASS_IDEMPOTENT, for a TOOL_CLASS_KEYED tool when it repeats the idempotency_key, or after
+  // an error api-contracts.md lists as "tool not reached". An idempotency_key over 512 bytes is
+  // INVALID_ARGUMENT (INVALID_IDEMPOTENCY_KEY) and records nothing.
+  rpc CallTool(CallToolRequest) returns (CallToolResponse) {}
+}
+
+// ToolRef names one tool. It mirrors conduit.permission.v1.ToolRef without importing it, so the two
+// services version independently.
+message ToolRef {
+  // Required. The tool's namespace: an MCP server name (1-63 of [a-z0-9-], starting and ending with
+  // a letter or digit). "_registered" is accepted on the wire and refused as FAILED_PRECONDITION
+  // (RESERVED_NAMESPACE); anything else outside the rule is INVALID_ARGUMENT.
+  string namespace = 1;
+  // Required. The tool's name within the namespace: 1-256 bytes of UTF-8; any characters, "/"
+  // included.
+  string name = 2;
+}
+
+// CallToolRequest names the tool and carries its arguments. It has no identity field.
+message CallToolRequest {
+  // Required. The tool to call.
+  ToolRef tool = 1;
+  // The tool's arguments as JSON text: one JSON object, validated against the tool's input schema.
+  // Empty means the empty object "{}". A string, not google.protobuf.Struct, so that integers
+  // beyond 2^53 and every other number reach the tool with their digits unchanged. Bounded only by
+  // the 1 MiB request limit.
+  string arguments = 2;
+  // The call's idempotency key (ADR 0008), at most 512 bytes; empty means none. A caller that
+  // retries a call sends the same key. Whatever the tool's class, Conduit puts a value derived from
+  // the caller's owner and this key, never the key itself, in the MCP tools/call request's _meta
+  // under "com.mech-machina.conduit/idempotency-key"; a keyed tool dedupes on it. The value is
+  // opaque, the same for one owner's repeats and different between owners. Within one owner, callers
+  // make the key unique, as with the run ID.
+  string idempotency_key = 3;
+}
+
+// CallToolResponse is the tool's result. A tool-side error is a successful response with is_error
+// true, never an RPC error.
+message CallToolResponse {
+  // The result's text content items in order, joined by one "\n"; every non-text item replaced in
+  // place by the fixed line "[<type> content omitted]". At most 1 MiB of UTF-8. Empty when the
+  // result held no content.
+  string text = 1;
+  // True when the tool reported an error (MCP CallToolResult.isError); text then describes it. A
+  // go-agent-pkg tool.RunnerFunc returns text as its output, and when is_error is true also an error
+  // carrying the same text.
+  bool is_error = 2;
+  // Id of this call's record, the proof of the call. Opaque. Set on every successful response,
+  // is_error included. It grants no access: a record is read only with its owner's token.
+  string call_id = 3;
+  // The tool's structured result (MCP structuredContent) as one JSON text, empty when the tool sent
+  // none. At most 1 MiB. When the tool has a registered output schema, a result that does not match
+  // it fails the call instead of being returned.
+  string structured = 4;
+}

@@ -1,0 +1,14 @@
+version: v2
+# Regenerate with: proto/generate.sh (buf generate plus the PutCredentialRequest.String redaction patch)
+# (requires protoc-gen-go and protoc-gen-connect-go on PATH)
+plugins:
+  - local: protoc-gen-go
+    out: ../gen
+    opt: paths=source_relative
+  - local: protoc-gen-connect-go
+    out: ../gen
+    # Empty package_suffix: the Connect code goes into package registryv1 itself, beside the
+    # messages, so there is one generated package (api-contracts.md, "Generated code").
+    opt:
+      - paths=source_relative
+      - package_suffix=

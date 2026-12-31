@@ -1,0 +1,219 @@
+syntax = "proto3";
+
+// Design draft of the Conduit tool registry's network contract (api-contracts.md is the behaviour
+// source of truth; this file is its machine-readable schema). Codegen copies it unchanged to
+// proto/conduit/registry/v1/registry.proto.
+//
+// Transport: Connect-RPC (connectrpc.com/connect). The generated
+// registryv1.NewRegistryServiceHandler (the Connect code is generated into package registryv1 itself)
+// serves the Connect protocol, gRPC and gRPC-Web off one mount. Unary RPCs only.
+//
+// Identity: a tool is identified by (namespace, name). Every MCP server is its own namespace, named
+// by the caller of DiscoverServer (a DNS label: 1-63 of [a-z0-9-], starting and ending with a letter
+// or digit). Registered (non-MCP) tools all sit in the reserved namespace "_registered", which no
+// server name can spell.
+//
+// Errors use Connect/gRPC status codes with a google.rpc.ErrorInfo detail (domain
+// "conduit.registry.v1" and a stable reason from api-contracts.md). Messages name the refused field,
+// namespace or tool; they never echo an address, a schema, a description or an internal cause.
+//
+// Authentication: RegisterTool and DiscoverServer need "Authorization: Bearer <operator token>" and are
+// refused with PERMISSION_DENIED, reason OPERATOR_TOKEN_REQUIRED, without one. ListTools
+// needs nothing: an unsigned request lists the operator's and published tools, one its owner signed
+// (Machina-Signature, see conduit.permission.v1) also lists that owner's own, and one with a token is
+// UNAUTHENTICATED (TOKEN_NOT_ACCEPTED). Finding a tool grants no right to call it.
+package conduit.registry.v1;
+
+option go_package = "github.com/mech-machina/machina-sdk-go/conduit/gen/conduit/registry/v1;registryv1";
+
+// RegistryService registers typed tools, discovers the tools of MCP servers and of Connect-RPC
+// services (a registered descriptor set, no network call) and lists every live tool with its ADR 0008
+// idempotency class.
+service RegistryService {
+  // RegisterTool writes one tool into the reserved namespace "_registered", replacing a registered
+  // tool of the same name. Idempotent: repeating a request leaves the same entry. Never touches a
+  // discovered tool, even one with the same name. Needs an operator token. The operator may replace any
+  // tool, one an owner registered earlier included.
+  rpc RegisterTool(RegisterToolRequest) returns (RegisterToolResponse) {}
+
+  // With protocol SERVER_PROTOCOL_CONNECT it registers a Connect-RPC service instead: one tool per unary
+  // method named pkg.Service.Method, derived from the supplied descriptor set, with no connection to
+  // `address`; streaming methods are reported in skipped_methods.
+  //
+  // For an MCP server (the default) DiscoverServer connects over streamable HTTP at `address`, lists all its tools
+  // and replaces the namespace `server_name` with exactly that set: tools the server no longer
+  // reports are removed, every other namespace is untouched. All or nothing: on any failure before
+  // the store write (name, address, declarations, connection, listing, entry rules) nothing is
+  // written and nothing is removed; a store failure at or after the write may or may not have
+  // applied. Idempotent: a repeat converges to what the server reports at
+  // that time. Side effect: one outbound connection to `address`, closed before the call returns.
+  // The origin of `address` must be in the operator's discovery allowlist (PERMISSION_DENIED,
+  // ADDRESS_NOT_ALLOWED); redirects are not followed.
+  rpc DiscoverServer(DiscoverServerRequest) returns (DiscoverServerResponse) {}
+
+  // SetToolClass sets the idempotency class of one discovered tool, so that a tool no discovery
+  // request declared can still be marked. The class is durable and survives rediscovery while the
+  // tool's description, input schema, output schema and server address stay as they are now; once any
+  // of them changes the tool is back to its discovered class until it is set again. While it holds it
+  // wins over a class declared in DiscoverServerRequest. TOOL_CLASS_UNSPECIFIED removes it.
+  // Idempotent. Needs an operator token (PERMISSION_DENIED, OPERATOR_TOKEN_REQUIRED). Errors:
+  // INVALID_SERVER_NAME (a registered tool takes its class from RegisterTool), INVALID_CLASS,
+  // TOOL_NOT_FOUND (NOT_FOUND), STORE_UNAVAILABLE.
+  rpc SetToolClass(SetToolClassRequest) returns (SetToolClassResponse) {}
+
+  // ListTools pages every live tool, ordered by (namespace, name) ascending byte-wise. Read-only and
+  // safe to retry. Removed tools never appear. A caller sees operator and discovered tools, published
+  // tools and its own (see the Authentication note); `query` narrows the list.
+  rpc ListTools(ListToolsRequest) returns (ListToolsResponse) {}
+}
+
+// ToolClass is a tool's ADR 0008 idempotency class: whether a repeat call is safe. Clients treat
+// TOOL_CLASS_UNSPECIFIED and any value they do not recognise as TOOL_CLASS_UNSAFE, never as
+// retryable.
+enum ToolClass {
+  // Not set. In RegisterToolRequest it means TOOL_CLASS_UNSAFE (stored and listed as unsafe). In a
+  // DiscoverServerRequest declaration it is refused (INVALID_CLASS). Never sent by the server.
+  TOOL_CLASS_UNSPECIFIED = 0;
+  // A repeat call is safe.
+  TOOL_CLASS_IDEMPOTENT = 1;
+  // A repeat call is safe when it carries the same call key.
+  TOOL_CLASS_KEYED = 2;
+  // A repeat call is not safe. The class of every undeclared tool.
+  TOOL_CLASS_UNSAFE = 3;
+}
+
+// Tool is one live registry entry. A tool of a Connect-RPC namespace is a unary method named
+// pkg.Service.Method.
+message Tool {
+  // "_registered" for a registered tool; the server name for a discovered one. Always set.
+  string namespace = 1;
+  // Unique within the namespace; non-empty; may contain any character, including "/".
+  string name = 2;
+  // Free text; empty when none was given or reported.
+  string description = 3;
+  // The tool's input JSON Schema as JSON text (one JSON object). Semantically equal to what was
+  // registered or reported; whitespace and key order are not preserved.
+  string input_schema = 4;
+  // Never TOOL_CLASS_UNSPECIFIED.
+  ToolClass class = 5;
+  // The tool's output shape: a JSON Schema as JSON text (one JSON object) for the structured result,
+  // as registered or as the MCP server reported it (outputSchema). Empty when none was declared.
+  // Conduit records it and does not check results against it.
+  string output_schema = 6;
+  // The owner that registered the tool; empty for an operator-registered or discovered tool.
+  string owner = 7;
+  // True when an owner's tool is visible to every caller. Always false when owner is empty.
+  bool published = 8;
+}
+
+// RegisterToolRequest carries one typed tool. Its namespace is always "_registered"; it is not a
+// request field.
+message RegisterToolRequest {
+  // Required, non-empty.
+  string name = 1;
+  // Optional free text.
+  string description = 2;
+  // Required: a JSON Schema document as JSON text, whose top level is a JSON object.
+  string input_schema = 3;
+  // Optional; TOOL_CLASS_UNSPECIFIED is stored as TOOL_CLASS_UNSAFE. An unknown value is refused.
+  ToolClass class = 4;
+  // Optional: a JSON Schema document as JSON text, whose top level is a JSON object. Empty declares no
+  // output shape. A document that does not compile is refused (INVALID_OUTPUT_SCHEMA).
+  string output_schema = 5;
+  reserved 6;
+  reserved "published";
+}
+
+// RegisterToolResponse is the entry as stored.
+message RegisterToolResponse {
+  // namespace "_registered"; class never TOOL_CLASS_UNSPECIFIED.
+  Tool tool = 1;
+}
+
+// ServerProtocol is the protocol a registered server speaks.
+enum ServerProtocol {
+  // Unset: the request is an MCP registration.
+  SERVER_PROTOCOL_UNSPECIFIED = 0;
+  // An MCP streamable-HTTP server, discovered by dialing it.
+  SERVER_PROTOCOL_MCP = 1;
+  // A Connect-RPC service, registered from an operator-supplied descriptor set; nothing is dialed.
+  SERVER_PROTOCOL_CONNECT = 2;
+  // An A2A agent, discovered from its agent card; each skill becomes one tool and each call sends one A2A SendMessage.
+  SERVER_PROTOCOL_A2A = 3;
+}
+
+// DiscoverServerRequest names one MCP server, A2A agent or Connect server and where to reach it.
+message DiscoverServerRequest {
+  // Required. The namespace the server's tools are stored under: 1-63 characters of [a-z0-9-],
+  // starting and ending with a letter or digit. "_registered" and anything else outside the rule is
+  // refused before any connection.
+  string server_name = 1;
+  // Required. Absolute http or https URL of the server's MCP streamable-HTTP endpoint, with a host,
+  // no userinfo and no fragment; at most 2048 bytes. Refused before any connection otherwise.
+  string address = 2;
+  // Optional class per reported tool name. A tool without a declaration is stored as
+  // TOOL_CLASS_UNSAFE. A declaration naming a tool the server did not report, or carrying
+  // TOOL_CLASS_UNSPECIFIED or an unknown value, is refused. Classes are never inferred from MCP
+  // annotations.
+  map<string, ToolClass> declared_classes = 3;
+  // Optional; unset means MCP. Set by the operator. CONNECT registers from descriptor_set without dialing.
+  // For A2A, `address` is the agent's base URL; its card is fetched from `<address>/.well-known/agent-card.json`
+  // and each card skill becomes one tool named by the skill id, with the fixed input schema
+  // {"type":"object","properties":{"text":{"type":"string","minLength":1}},"required":["text"],"additionalProperties":false}.
+  // A card with no skills or a repeated skill id is refused (MCP_TOOL_REFUSED).
+  ServerProtocol protocol = 4;
+  // Connect only, required then: a serialized google.protobuf.FileDescriptorSet holding the services and
+  // their dependencies; at most 4 MiB.
+  bytes descriptor_set = 5;
+  // Connect only, required then: full names (pkg.Service) whose unary methods become tools; at most 32.
+  repeated string services = 6;
+  // Connect only, optional: the delegation audience; empty means the address origin; at most 256 bytes.
+  string audience = 7;
+  // Connect only, optional: names the scope entry that asserts the call's owner as an account. When set,
+  // every delegation carries "<prefix>:<hex sha256 of the owner>" (for example "records.account"). Empty
+  // means no such entry. 1 to 64 bytes of [a-z0-9._-].
+  string account_scope_prefix = 8;
+}
+
+// DiscoverServerResponse is the server's namespace after the replace.
+message DiscoverServerResponse {
+  // Every live tool of the namespace, ordered by name ascending byte-wise; empty when the server
+  // reported none.
+  repeated Tool tools = 1;
+  // How many of the namespace's previously live tools this call removed.
+  uint32 removed_count = 2;
+  // Connect only: full names (pkg.Service.Method) of the streaming methods not registered, ascending.
+  repeated string skipped_methods = 3;
+}
+
+message SetToolClassRequest {
+  // The server namespace the tool was discovered into.
+  string server_name = 1;
+  // The tool's name within that namespace.
+  string tool_name = 2;
+  // The class to set; TOOL_CLASS_UNSPECIFIED removes the one set earlier.
+  ToolClass class = 3;
+}
+
+message SetToolClassResponse {
+  // The tool as ListTools now reports it.
+  Tool tool = 1;
+}
+
+// ListToolsRequest pages the live tools of every namespace.
+message ListToolsRequest {
+  // 0 means 100; values above 500 are clamped to 500.
+  uint32 page_size = 1;
+  // Opaque; empty for the first page; otherwise the next_page_token of an earlier response.
+  string page_token = 2;
+  // Case-insensitive substring matched against name and description; empty matches every visible tool.
+  string query = 3;
+}
+
+// ListToolsResponse is one page of live tools.
+message ListToolsResponse {
+  // Ordered by (namespace, name) ascending byte-wise; at most the effective page size.
+  repeated Tool tools = 1;
+  // Empty when no live tool sorts after this page at the time of this call.
+  string next_page_token = 2;
+}
