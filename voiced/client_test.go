@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mech-machina/machina-sdk-go/voiced"
@@ -48,6 +49,25 @@ func TestClient_Speech(t *testing.T) {
 	var status *voiced.StatusError
 	if _, err := bad.Speech(t.Context(), voiced.Request{Text: "hi"}); !errors.As(err, &status) || status.Code != 401 || status.Message != "unauthorized" {
 		t.Errorf("refusal = %v", err)
+	}
+}
+
+// TestClient_Transcribe pins the upload and the text returned.
+func TestClient_Transcribe(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.URL.Path + " " + r.Header.Get("Content-Type") + " " + string(b)
+		_, _ = io.WriteString(w, `{"text":"hello"}`)
+	}))
+	defer srv.Close()
+	c, err := voiced.New(voiced.Config{BaseURL: srv.URL, APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := c.Transcribe(t.Context(), strings.NewReader("RIFF"))
+	if err != nil || text != "hello" || got != "/v1/transcribe audio/wav RIFF" {
+		t.Errorf("text %q, %v; request %q", text, err, got)
 	}
 }
 

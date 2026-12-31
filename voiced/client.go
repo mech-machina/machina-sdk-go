@@ -1,4 +1,4 @@
-// Package voiced is the client of the voiced text-to-speech service.
+// Package voiced is the client of the voiced service: text to speech and speech to text.
 package voiced
 
 import (
@@ -29,8 +29,8 @@ type Config struct {
 
 // Client calls voiced. It is safe for concurrent use. Create it with New.
 type Client struct {
-	endpoint, key string
-	http          *http.Client
+	speechURL, transcribeURL, key string
+	http                          *http.Client
 }
 
 // New returns a client, or an error for a missing or malformed setting. It does no I/O.
@@ -42,7 +42,10 @@ func New(cfg Config) (*Client, error) {
 	if cfg.APIKey == "" {
 		return nil, errors.New("voiced: APIKey is required")
 	}
-	c := &Client{endpoint: u.JoinPath("v1", "voice").String(), key: cfg.APIKey, http: cfg.HTTPClient}
+	c := &Client{
+		speechURL: u.JoinPath("v1", "voice").String(), transcribeURL: u.JoinPath("v1", "transcribe").String(),
+		key: cfg.APIKey, http: cfg.HTTPClient,
+	}
 	if c.http == nil {
 		c.http = &http.Client{Timeout: defaultTimeout}
 	}
@@ -74,13 +77,35 @@ func (c *Client) Speech(ctx context.Context, req Request) (io.ReadCloser, error)
 	if err != nil {
 		return nil, fmt.Errorf("voiced: encode request: %w", err)
 	}
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	return c.post(ctx, c.speechURL, "application/json", bytes.NewReader(body))
+}
+
+// Transcribe returns the words spoken in wav, a 16 kHz WAV file; empty when nothing was said. A refusal is
+// a *StatusError, with code 404 from a service that has no speech to text.
+func (c *Client) Transcribe(ctx context.Context, wav io.Reader) (string, error) {
+	res, err := c.post(ctx, c.transcribeURL, "audio/wav", wav)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Close() }()
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(res).Decode(&out); err != nil {
+		return "", fmt.Errorf("voiced: decode transcript: %w", err)
+	}
+	return out.Text, nil
+}
+
+// post sends body and returns the body of a 200 reply, which the caller closes.
+func (c *Client) post(ctx context.Context, endpoint, contentType string, body io.Reader) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return nil, fmt.Errorf("voiced: %w", err)
 	}
-	hreq.Header.Set("Content-Type", "application/json")
-	hreq.Header.Set("X-API-Key", c.key)
-	res, err := c.http.Do(hreq)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("X-API-Key", c.key)
+	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("voiced: %w", err)
 	}
