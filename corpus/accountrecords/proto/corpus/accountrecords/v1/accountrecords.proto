@@ -30,7 +30,16 @@ option go_package = "github.com/mech-machina/machina-sdk-go/corpus/accountrecord
 // run write; holding a lease protects nothing by itself.
 service RecordsService {
   // Put commits a record. Returns after the message is final and applied, so
-  // a following Get sees it.
+  // a following Get sees it. With return_on_admission it returns earlier, with
+  // pending true; see that field.
+  //
+  // One record (collection, key) has at most one undecided put that sets
+  // expected_version. While it is undecided, any later put on the record waits
+  // until it is decided and is then judged against committed state; if that
+  // wait outlasts the caller's deadline, the later put was not submitted. A put
+  // that sets expected_version and return_on_admission also waits for undecided
+  // puts without expected_version. A put that waited on a pending put that then
+  // failed, and that names its provisional version, fails VERSION_MISMATCH.
   //
   // Authz: the caller's own account; denied as in the common errors.
   // Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY; RESOURCE_EXHAUSTED: VALUE_TOO_LARGE; ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; ABORTED: VERSION_MISMATCH, ACCOUNT_DELETED; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE, CHAIN_SIZE_LIMIT
@@ -199,7 +208,16 @@ message PutRequest {
   // Ask for the response once the node has admitted the put instead of after it
   // is applied. Until the chain decides it, Get and List on this node show the
   // value marked pending; a refused put disappears. Repeat the put without this
-  // field to learn the outcome. Ignored when expected_version is set.
+  // field to learn the outcome.
+  //
+  // With expected_version set, the pending response carries the provisional
+  // version, expected_version plus one. It is not a promise: if the write
+  // fails, another writer may later hold the same version with a different
+  // value. Pending is not committed: eviction, expiry, an account or collection
+  // delete, or a write through another node or path can still refuse the put,
+  // and an admitted put can also be applied after a delete submitted later, if
+  // the chain orders it so. A node older than this ignores the field when
+  // expected_version is set and answers after commit.
   bool return_on_admission = 6;
 }
 
@@ -211,10 +229,10 @@ message PutResponse {
   // True when this is the first result replayed for a repeated idempotency key.
   bool replayed = 3;
   // The version this put gave the record, 1 or more. 0 only from a node older
-  // than this field.
+  // than this field. Of a pending put, the provisional version when the request
+  // set expected_version, and 0 otherwise.
   uint64 version = 4;
-  // True when the put is admitted but not yet committed; height and version are
-  // then 0.
+  // True when the put is admitted but not yet committed; height is then 0.
   bool pending = 5;
 }
 
@@ -230,7 +248,8 @@ message GetResponse {
   uint64 height = 3;
   // 1 when created, one higher on each accepted put.
   uint64 version = 4;
-  // True for a value not yet committed; height and version are then 0.
+  // True for a value not yet committed; height is then 0, and version is the
+  // provisional one of a put that set expected_version, or 0.
   bool pending = 5;
 }
 
@@ -262,7 +281,8 @@ message Record {
   uint64 height = 4;
   // 1 when created, one higher on each accepted put.
   uint64 version = 5;
-  // True for a value not yet committed; height and version are then 0.
+  // True for a value not yet committed; height is then 0, and version is the
+  // provisional one of a put that set expected_version, or 0.
   bool pending = 6;
 }
 

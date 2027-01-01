@@ -69,7 +69,16 @@ const (
 // RecordsServiceClient is a client for the corpus.accountrecords.v1.RecordsService service.
 type RecordsServiceClient interface {
 	// Put commits a record. Returns after the message is final and applied, so
-	// a following Get sees it.
+	// a following Get sees it. With return_on_admission it returns earlier, with
+	// pending true; see that field.
+	//
+	// One record (collection, key) has at most one undecided put that sets
+	// expected_version. While it is undecided, any later put on the record waits
+	// until it is decided and is then judged against committed state; if that
+	// wait outlasts the caller's deadline, the later put was not submitted. A put
+	// that sets expected_version and return_on_admission also waits for undecided
+	// puts without expected_version. A put that waited on a pending put that then
+	// failed, and that names its provisional version, fails VERSION_MISMATCH.
 	//
 	// Authz: the caller's own account; denied as in the common errors.
 	// Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY; RESOURCE_EXHAUSTED: VALUE_TOO_LARGE; ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; ABORTED: VERSION_MISMATCH, ACCOUNT_DELETED; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE, CHAIN_SIZE_LIMIT
@@ -377,7 +386,16 @@ func (c *recordsServiceClient) GetLease(ctx context.Context, req *connect.Reques
 // service.
 type RecordsServiceHandler interface {
 	// Put commits a record. Returns after the message is final and applied, so
-	// a following Get sees it.
+	// a following Get sees it. With return_on_admission it returns earlier, with
+	// pending true; see that field.
+	//
+	// One record (collection, key) has at most one undecided put that sets
+	// expected_version. While it is undecided, any later put on the record waits
+	// until it is decided and is then judged against committed state; if that
+	// wait outlasts the caller's deadline, the later put was not submitted. A put
+	// that sets expected_version and return_on_admission also waits for undecided
+	// puts without expected_version. A put that waited on a pending put that then
+	// failed, and that names its provisional version, fails VERSION_MISMATCH.
 	//
 	// Authz: the caller's own account; denied as in the common errors.
 	// Errors: INVALID_ARGUMENT: INVALID_COLLECTION, INVALID_KEY; RESOURCE_EXHAUSTED: VALUE_TOO_LARGE; ALREADY_EXISTS: IDEMPOTENCY_CONFLICT; ABORTED: VERSION_MISMATCH, ACCOUNT_DELETED; FAILED_PRECONDITION: FEATURE_NOT_ACTIVE, CHAIN_SIZE_LIMIT

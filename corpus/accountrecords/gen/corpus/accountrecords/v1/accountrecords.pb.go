@@ -93,7 +93,16 @@ type PutRequest struct {
 	// Ask for the response once the node has admitted the put instead of after it
 	// is applied. Until the chain decides it, Get and List on this node show the
 	// value marked pending; a refused put disappears. Repeat the put without this
-	// field to learn the outcome. Ignored when expected_version is set.
+	// field to learn the outcome.
+	//
+	// With expected_version set, the pending response carries the provisional
+	// version, expected_version plus one. It is not a promise: if the write
+	// fails, another writer may later hold the same version with a different
+	// value. Pending is not committed: eviction, expiry, an account or collection
+	// delete, or a write through another node or path can still refuse the put,
+	// and an admitted put can also be applied after a delete submitted later, if
+	// the chain orders it so. A node older than this ignores the field when
+	// expected_version is set and answers after commit.
 	ReturnOnAdmission bool `protobuf:"varint,6,opt,name=return_on_admission,json=returnOnAdmission,proto3" json:"return_on_admission,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -180,10 +189,10 @@ type PutResponse struct {
 	// True when this is the first result replayed for a repeated idempotency key.
 	Replayed bool `protobuf:"varint,3,opt,name=replayed,proto3" json:"replayed,omitempty"`
 	// The version this put gave the record, 1 or more. 0 only from a node older
-	// than this field.
+	// than this field. Of a pending put, the provisional version when the request
+	// set expected_version, and 0 otherwise.
 	Version uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
-	// True when the put is admitted but not yet committed; height and version are
-	// then 0.
+	// True when the put is admitted but not yet committed; height is then 0.
 	Pending       bool `protobuf:"varint,5,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -314,7 +323,8 @@ type GetResponse struct {
 	Height uint64 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
 	// 1 when created, one higher on each accepted put.
 	Version uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
-	// True for a value not yet committed; height and version are then 0.
+	// True for a value not yet committed; height is then 0, and version is the
+	// provisional one of a put that set expected_version, or 0.
 	Pending       bool `protobuf:"varint,5,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -529,7 +539,8 @@ type Record struct {
 	Height    uint64                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
 	// 1 when created, one higher on each accepted put.
 	Version uint64 `protobuf:"varint,5,opt,name=version,proto3" json:"version,omitempty"`
-	// True for a value not yet committed; height and version are then 0.
+	// True for a value not yet committed; height is then 0, and version is the
+	// provisional one of a put that set expected_version, or 0.
 	Pending       bool `protobuf:"varint,6,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
