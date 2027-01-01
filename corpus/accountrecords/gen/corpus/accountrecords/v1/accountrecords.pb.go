@@ -90,8 +90,13 @@ type PutRequest struct {
 	// the record must not exist. A node older than this field ignores it and
 	// answers with version 0: treat that as an unconditional put.
 	ExpectedVersion *uint64 `protobuf:"varint,5,opt,name=expected_version,json=expectedVersion,proto3,oneof" json:"expected_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Ask for the response once the node has admitted the put instead of after it
+	// is applied. Until the chain decides it, Get and List on this node show the
+	// value marked pending; a refused put disappears. Repeat the put without this
+	// field to learn the outcome. Ignored when expected_version is set.
+	ReturnOnAdmission bool `protobuf:"varint,6,opt,name=return_on_admission,json=returnOnAdmission,proto3" json:"return_on_admission,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PutRequest) Reset() {
@@ -159,6 +164,13 @@ func (x *PutRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
+func (x *PutRequest) GetReturnOnAdmission() bool {
+	if x != nil {
+		return x.ReturnOnAdmission
+	}
+	return false
+}
+
 type PutResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Salted hash of the value, as committed on the chain.
@@ -169,7 +181,10 @@ type PutResponse struct {
 	Replayed bool `protobuf:"varint,3,opt,name=replayed,proto3" json:"replayed,omitempty"`
 	// The version this put gave the record, 1 or more. 0 only from a node older
 	// than this field.
-	Version       uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	Version uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	// True when the put is admitted but not yet committed; height and version are
+	// then 0.
+	Pending       bool `protobuf:"varint,5,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -232,6 +247,13 @@ func (x *PutResponse) GetVersion() uint64 {
 	return 0
 }
 
+func (x *PutResponse) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
+}
+
 type GetRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Collection    string                 `protobuf:"bytes,1,opt,name=collection,proto3" json:"collection,omitempty"`
@@ -291,7 +313,9 @@ type GetResponse struct {
 	// Height of the block that committed the current value.
 	Height uint64 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
 	// 1 when created, one higher on each accepted put.
-	Version       uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	Version uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	// True for a value not yet committed; height and version are then 0.
+	Pending       bool `protobuf:"varint,5,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -352,6 +376,13 @@ func (x *GetResponse) GetVersion() uint64 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *GetResponse) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
 }
 
 type ListRequest struct {
@@ -497,7 +528,9 @@ type Record struct {
 	ValueHash []byte                 `protobuf:"bytes,3,opt,name=value_hash,json=valueHash,proto3" json:"value_hash,omitempty"`
 	Height    uint64                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
 	// 1 when created, one higher on each accepted put.
-	Version       uint64 `protobuf:"varint,5,opt,name=version,proto3" json:"version,omitempty"`
+	Version uint64 `protobuf:"varint,5,opt,name=version,proto3" json:"version,omitempty"`
+	// True for a value not yet committed; height and version are then 0.
+	Pending       bool `protobuf:"varint,6,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -565,6 +598,13 @@ func (x *Record) GetVersion() uint64 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *Record) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
 }
 
 type DeleteCollectionRequest struct {
@@ -1669,7 +1709,7 @@ var File_corpus_accountrecords_v1_accountrecords_proto protoreflect.FileDescript
 
 const file_corpus_accountrecords_v1_accountrecords_proto_rawDesc = "" +
 	"\n" +
-	"-corpus/accountrecords/v1/accountrecords.proto\x12\x18corpus.accountrecords.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc2\x01\n" +
+	"-corpus/accountrecords/v1/accountrecords.proto\x12\x18corpus.accountrecords.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x01\n" +
 	"\n" +
 	"PutRequest\x12\x1e\n" +
 	"\n" +
@@ -1678,26 +1718,29 @@ const file_corpus_accountrecords_v1_accountrecords_proto_rawDesc = "" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\fR\x05value\x12'\n" +
 	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\x12.\n" +
-	"\x10expected_version\x18\x05 \x01(\x04H\x00R\x0fexpectedVersion\x88\x01\x01B\x13\n" +
-	"\x11_expected_version\"z\n" +
+	"\x10expected_version\x18\x05 \x01(\x04H\x00R\x0fexpectedVersion\x88\x01\x01\x12.\n" +
+	"\x13return_on_admission\x18\x06 \x01(\bR\x11returnOnAdmissionB\x13\n" +
+	"\x11_expected_version\"\x94\x01\n" +
 	"\vPutResponse\x12\x1d\n" +
 	"\n" +
 	"value_hash\x18\x01 \x01(\fR\tvalueHash\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x1a\n" +
 	"\breplayed\x18\x03 \x01(\bR\breplayed\x12\x18\n" +
-	"\aversion\x18\x04 \x01(\x04R\aversion\">\n" +
+	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x18\n" +
+	"\apending\x18\x05 \x01(\bR\apending\">\n" +
 	"\n" +
 	"GetRequest\x12\x1e\n" +
 	"\n" +
 	"collection\x18\x01 \x01(\tR\n" +
 	"collection\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\tR\x03key\"t\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\"\x8e\x01\n" +
 	"\vGetResponse\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\fR\x05value\x12\x1d\n" +
 	"\n" +
 	"value_hash\x18\x02 \x01(\fR\tvalueHash\x12\x16\n" +
 	"\x06height\x18\x03 \x01(\x04R\x06height\x12\x18\n" +
-	"\aversion\x18\x04 \x01(\x04R\aversion\"\xc3\x01\n" +
+	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x18\n" +
+	"\apending\x18\x05 \x01(\bR\apending\"\xc3\x01\n" +
 	"\vListRequest\x12\x1e\n" +
 	"\n" +
 	"collection\x18\x01 \x01(\tR\n" +
@@ -1710,14 +1753,15 @@ const file_corpus_accountrecords_v1_accountrecords_proto_rawDesc = "" +
 	"\x05order\x18\x05 \x01(\x0e2#.corpus.accountrecords.v1.ListOrderR\x05order\"r\n" +
 	"\fListResponse\x12:\n" +
 	"\arecords\x18\x01 \x03(\v2 .corpus.accountrecords.v1.RecordR\arecords\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x81\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x9b\x01\n" +
 	"\x06Record\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\x12\x1d\n" +
 	"\n" +
 	"value_hash\x18\x03 \x01(\fR\tvalueHash\x12\x16\n" +
 	"\x06height\x18\x04 \x01(\x04R\x06height\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\x04R\aversion\"9\n" +
+	"\aversion\x18\x05 \x01(\x04R\aversion\x12\x18\n" +
+	"\apending\x18\x06 \x01(\bR\apending\"9\n" +
 	"\x17DeleteCollectionRequest\x12\x1e\n" +
 	"\n" +
 	"collection\x18\x01 \x01(\tR\n" +

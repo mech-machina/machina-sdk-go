@@ -114,9 +114,13 @@ type PutDocumentRequest struct {
 	Txs [][]byte `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"`
 	// Writes a document with no embedding: txs must be the document commit alone. When unset the
 	// embedding rules above hold, so a client cannot lose its embeddings by accident.
-	NoEmbeddings  bool `protobuf:"varint,2,opt,name=no_embeddings,json=noEmbeddings,proto3" json:"no_embeddings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NoEmbeddings bool `protobuf:"varint,2,opt,name=no_embeddings,json=noEmbeddings,proto3" json:"no_embeddings,omitempty"`
+	// Respond once the mempool has admitted every tx instead of once every tx is final. Reads on
+	// the admitting node then show the write, marked pending, before it is committed; read the
+	// outcome with GetIngestStatus, where UNKNOWN for an admitted tx means send it again.
+	ReturnOnAdmission bool `protobuf:"varint,3,opt,name=return_on_admission,json=returnOnAdmission,proto3" json:"return_on_admission,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PutDocumentRequest) Reset() {
@@ -163,10 +167,19 @@ func (x *PutDocumentRequest) GetNoEmbeddings() bool {
 	return false
 }
 
-// PutDocumentResponse is returned only when every tx is final.
+func (x *PutDocumentRequest) GetReturnOnAdmission() bool {
+	if x != nil {
+		return x.ReturnOnAdmission
+	}
+	return false
+}
+
+// PutDocumentResponse is returned when every tx is final, or on return_on_admission when every
+// tx is admitted.
 type PutDocumentResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+	// One result per request tx, in request order; every state is TX_STATE_COMMITTED, and on
+	// return_on_admission may be TX_STATE_PENDING with committed_height 0 in the response.
 	Results []*TxResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
 	// Highest committed_height over results (one block when the write fits a block).
 	CommittedHeight uint64 `protobuf:"varint,2,opt,name=committed_height,json=committedHeight,proto3" json:"committed_height,omitempty"`
@@ -228,9 +241,11 @@ type PutDocumentsRequest struct {
 	// distinct chunk of some manifest (a chunk two documents share needs one, behind the commit of
 	// one of them), or with an embedding paying a higher fee than a commit ahead of it that lists
 	// its chunk (the mempool would apply that embedding first).
-	Txs           [][]byte `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Txs [][]byte `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"`
+	// As PutDocumentRequest.return_on_admission.
+	ReturnOnAdmission bool `protobuf:"varint,2,opt,name=return_on_admission,json=returnOnAdmission,proto3" json:"return_on_admission,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PutDocumentsRequest) Reset() {
@@ -270,10 +285,19 @@ func (x *PutDocumentsRequest) GetTxs() [][]byte {
 	return nil
 }
 
-// PutDocumentsResponse is returned only when every tx is final.
+func (x *PutDocumentsRequest) GetReturnOnAdmission() bool {
+	if x != nil {
+		return x.ReturnOnAdmission
+	}
+	return false
+}
+
+// PutDocumentsResponse is returned when every tx is final, or on return_on_admission when every
+// tx is admitted.
 type PutDocumentsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+	// One result per request tx, in request order; every state is TX_STATE_COMMITTED, and on
+	// return_on_admission may be TX_STATE_PENDING with committed_height 0 in the response.
 	Results []*TxResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
 	// Highest committed_height over results.
 	CommittedHeight uint64 `protobuf:"varint,2,opt,name=committed_height,json=committedHeight,proto3" json:"committed_height,omitempty"`
@@ -329,9 +353,11 @@ func (x *PutDocumentsResponse) GetCommittedHeight() uint64 {
 type DeleteDocumentsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 1..200 signed document-delete txs for distinct document ids, one signer.
-	Txs           [][]byte `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Txs [][]byte `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"`
+	// As PutDocumentRequest.return_on_admission.
+	ReturnOnAdmission bool `protobuf:"varint,2,opt,name=return_on_admission,json=returnOnAdmission,proto3" json:"return_on_admission,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *DeleteDocumentsRequest) Reset() {
@@ -371,7 +397,15 @@ func (x *DeleteDocumentsRequest) GetTxs() [][]byte {
 	return nil
 }
 
-// DeleteDocumentsResponse is returned only when every delete is final.
+func (x *DeleteDocumentsRequest) GetReturnOnAdmission() bool {
+	if x != nil {
+		return x.ReturnOnAdmission
+	}
+	return false
+}
+
+// DeleteDocumentsResponse is returned when every delete is final, or on return_on_admission when
+// every delete is admitted (results may then be TX_STATE_PENDING and committed_height 0).
 type DeleteDocumentsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// One result per request tx, in request order.
@@ -1123,7 +1157,10 @@ type ListedDocument struct {
 	// Canonical metadata encoding; empty when committed without metadata.
 	Metadata []byte `protobuf:"bytes,5,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// 32 bytes; the chain transaction hash of the commit of this document version. Always set.
-	CommitTxHash  []byte `protobuf:"bytes,6,opt,name=commit_tx_hash,json=commitTxHash,proto3" json:"commit_tx_hash,omitempty"`
+	CommitTxHash []byte `protobuf:"bytes,6,opt,name=commit_tx_hash,json=commitTxHash,proto3" json:"commit_tx_hash,omitempty"`
+	// The entry is an admitted write that is not yet committed and applied. first_commit_height is
+	// then 0 unless an earlier version set it, and commit_tx_hash is zero.
+	Pending       bool `protobuf:"varint,7,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1198,6 +1235,13 @@ func (x *ListedDocument) GetCommitTxHash() []byte {
 		return x.CommitTxHash
 	}
 	return nil
+}
+
+func (x *ListedDocument) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
 }
 
 // ListedChunk is one chunk of a listed document.
@@ -1520,7 +1564,9 @@ type GetDocumentResponse struct {
 	// The live document. For a deleted one only document_id and document_version are set.
 	Document *ListedDocument `protobuf:"bytes,1,opt,name=document,proto3" json:"document,omitempty"`
 	// The document is deleted; document_version is the last version it had.
-	Deleted       bool `protobuf:"varint,2,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	Deleted bool `protobuf:"varint,2,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	// As ListedDocument.pending; set for a pending delete too.
+	Pending       bool `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1569,24 +1615,34 @@ func (x *GetDocumentResponse) GetDeleted() bool {
 	return false
 }
 
+func (x *GetDocumentResponse) GetPending() bool {
+	if x != nil {
+		return x.Pending
+	}
+	return false
+}
+
 var File_corpus_relay_v1_ingest_proto protoreflect.FileDescriptor
 
 const file_corpus_relay_v1_ingest_proto_rawDesc = "" +
 	"\n" +
-	"\x1ccorpus/relay/v1/ingest.proto\x12\x0fcorpus.relay.v1\"K\n" +
+	"\x1ccorpus/relay/v1/ingest.proto\x12\x0fcorpus.relay.v1\"{\n" +
 	"\x12PutDocumentRequest\x12\x10\n" +
 	"\x03txs\x18\x01 \x03(\fR\x03txs\x12#\n" +
-	"\rno_embeddings\x18\x02 \x01(\bR\fnoEmbeddings\"u\n" +
+	"\rno_embeddings\x18\x02 \x01(\bR\fnoEmbeddings\x12.\n" +
+	"\x13return_on_admission\x18\x03 \x01(\bR\x11returnOnAdmission\"u\n" +
 	"\x13PutDocumentResponse\x123\n" +
 	"\aresults\x18\x01 \x03(\v2\x19.corpus.relay.v1.TxResultR\aresults\x12)\n" +
-	"\x10committed_height\x18\x02 \x01(\x04R\x0fcommittedHeight\"'\n" +
+	"\x10committed_height\x18\x02 \x01(\x04R\x0fcommittedHeight\"W\n" +
 	"\x13PutDocumentsRequest\x12\x10\n" +
-	"\x03txs\x18\x01 \x03(\fR\x03txs\"v\n" +
+	"\x03txs\x18\x01 \x03(\fR\x03txs\x12.\n" +
+	"\x13return_on_admission\x18\x02 \x01(\bR\x11returnOnAdmission\"v\n" +
 	"\x14PutDocumentsResponse\x123\n" +
 	"\aresults\x18\x01 \x03(\v2\x19.corpus.relay.v1.TxResultR\aresults\x12)\n" +
-	"\x10committed_height\x18\x02 \x01(\x04R\x0fcommittedHeight\"*\n" +
+	"\x10committed_height\x18\x02 \x01(\x04R\x0fcommittedHeight\"Z\n" +
 	"\x16DeleteDocumentsRequest\x12\x10\n" +
-	"\x03txs\x18\x01 \x03(\fR\x03txs\"y\n" +
+	"\x03txs\x18\x01 \x03(\fR\x03txs\x12.\n" +
+	"\x13return_on_admission\x18\x02 \x01(\bR\x11returnOnAdmission\"y\n" +
 	"\x17DeleteDocumentsResponse\x123\n" +
 	"\aresults\x18\x01 \x03(\v2\x19.corpus.relay.v1.TxResultR\aresults\x12)\n" +
 	"\x10committed_height\x18\x02 \x01(\x04R\x0fcommittedHeight\"%\n" +
@@ -1630,7 +1686,7 @@ const file_corpus_relay_v1_ingest_proto_rawDesc = "" +
 	"\tsignature\x18\b \x01(\fR\tsignature\"~\n" +
 	"\x15ListDocumentsResponse\x12=\n" +
 	"\tdocuments\x18\x01 \x03(\v2\x1f.corpus.relay.v1.ListedDocumentR\tdocuments\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x84\x02\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x9e\x02\n" +
 	"\x0eListedDocument\x12\x1f\n" +
 	"\vdocument_id\x18\x01 \x01(\fR\n" +
 	"documentId\x12)\n" +
@@ -1638,7 +1694,8 @@ const file_corpus_relay_v1_ingest_proto_rawDesc = "" +
 	"\x13first_commit_height\x18\x03 \x01(\x04R\x11firstCommitHeight\x124\n" +
 	"\x06chunks\x18\x04 \x03(\v2\x1c.corpus.relay.v1.ListedChunkR\x06chunks\x12\x1a\n" +
 	"\bmetadata\x18\x05 \x01(\fR\bmetadata\x12$\n" +
-	"\x0ecommit_tx_hash\x18\x06 \x01(\fR\fcommitTxHash\"}\n" +
+	"\x0ecommit_tx_hash\x18\x06 \x01(\fR\fcommitTxHash\x12\x18\n" +
+	"\apending\x18\a \x01(\bR\apending\"}\n" +
 	"\vListedChunk\x12\x1d\n" +
 	"\n" +
 	"chunk_hash\x18\x01 \x01(\fR\tchunkHash\x12\x1a\n" +
@@ -1665,10 +1722,11 @@ const file_corpus_relay_v1_ingest_proto_rawDesc = "" +
 	"\x06expiry\x18\x05 \x01(\x03R\x06expiry\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x06 \x01(\fR\tpublicKey\x12\x1c\n" +
-	"\tsignature\x18\a \x01(\fR\tsignature\"l\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\"\x86\x01\n" +
 	"\x13GetDocumentResponse\x12;\n" +
 	"\bdocument\x18\x01 \x01(\v2\x1f.corpus.relay.v1.ListedDocumentR\bdocument\x12\x18\n" +
-	"\adeleted\x18\x02 \x01(\bR\adeleted*\x9a\x01\n" +
+	"\adeleted\x18\x02 \x01(\bR\adeleted\x12\x18\n" +
+	"\apending\x18\x03 \x01(\bR\apending*\x9a\x01\n" +
 	"\aTxState\x12\x18\n" +
 	"\x14TX_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12TX_STATE_COMMITTED\x10\x01\x12\x14\n" +

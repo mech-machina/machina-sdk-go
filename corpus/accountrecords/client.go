@@ -113,7 +113,7 @@ func (c *Client) List(ctx context.Context, req *accountrecordsv1.ListRequest) (*
 	return res, nil
 }
 
-func unversioned(r *accountrecordsv1.Record) bool { return r.GetVersion() == 0 }
+func unversioned(r *accountrecordsv1.Record) bool { return r.GetVersion() == 0 && !r.GetPending() }
 
 // DeleteAccount erases the caller's account on every call.
 func (c *Client) DeleteAccount(ctx context.Context) (*accountrecordsv1.DeleteAccountResponse, error) {

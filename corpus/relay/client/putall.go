@@ -21,6 +21,9 @@ const (
 type PutAllRequest struct {
 	// Documents are 1..50 writes, each valid as a PutRequest, with distinct IDs.
 	Documents []PutRequest
+	// ReturnOnAdmission is as PutRequest.ReturnOnAdmission, for the whole submission; the
+	// field of the same name on each document is ignored.
+	ReturnOnAdmission bool
 }
 
 // PutAll builds and signs every document as Put does, submits all their txs as one PutDocuments
@@ -51,7 +54,8 @@ func (w *Writer) PutAll(ctx context.Context, req PutAllRequest) (*WriteResult, e
 		return nil, err
 	}
 	txs, _ := w.signTxs(p, msgs)
-	resp, err := w.ingest.PutDocuments(ctx, connect.NewRequest(&relayv1.PutDocumentsRequest{Txs: txs}))
+	resp, err := w.ingest.PutDocuments(ctx, connect.NewRequest(&relayv1.PutDocumentsRequest{Txs: txs,
+		ReturnOnAdmission: req.ReturnOnAdmission}))
 	if err != nil {
 		return nil, attributeRejections(fromConnect(err), docs, needs)
 	}

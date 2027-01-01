@@ -196,6 +196,11 @@ message PutRequest {
   // the record must not exist. A node older than this field ignores it and
   // answers with version 0: treat that as an unconditional put.
   optional uint64 expected_version = 5;
+  // Ask for the response once the node has admitted the put instead of after it
+  // is applied. Until the chain decides it, Get and List on this node show the
+  // value marked pending; a refused put disappears. Repeat the put without this
+  // field to learn the outcome. Ignored when expected_version is set.
+  bool return_on_admission = 6;
 }
 
 message PutResponse {
@@ -208,6 +213,9 @@ message PutResponse {
   // The version this put gave the record, 1 or more. 0 only from a node older
   // than this field.
   uint64 version = 4;
+  // True when the put is admitted but not yet committed; height and version are
+  // then 0.
+  bool pending = 5;
 }
 
 message GetRequest {
@@ -222,6 +230,8 @@ message GetResponse {
   uint64 height = 3;
   // 1 when created, one higher on each accepted put.
   uint64 version = 4;
+  // True for a value not yet committed; height and version are then 0.
+  bool pending = 5;
 }
 
 message ListRequest {
@@ -252,6 +262,8 @@ message Record {
   uint64 height = 4;
   // 1 when created, one higher on each accepted put.
   uint64 version = 5;
+  // True for a value not yet committed; height and version are then 0.
+  bool pending = 6;
 }
 
 message DeleteCollectionRequest {

@@ -57,7 +57,9 @@ type TxStatus struct {
 	State        TxState
 }
 
-// WriteResult reports a write that is final and applied.
+// WriteResult reports a write that is final and applied, or one sent with ReturnOnAdmission,
+// whose Height is then 0 and whose Txs may be TxPending: pass their hashes to WaitCommitted or
+// Status, where an admitted tx reported unknown must be sent again.
 type WriteResult struct {
 	// Height is the committed height of the write; for a batched call the highest of its batches.
 	Height uint64
@@ -202,6 +204,9 @@ type PutRequest struct {
 	Metadata []byte
 	// ModelID names the embedding model of every Vector; non-empty.
 	ModelID string
+	// ReturnOnAdmission returns once the mempool has admitted every tx instead of once every
+	// tx is committed and applied.
+	ReturnOnAdmission bool
 	// Version must be above the document's committed version.
 	Version uint32
 }
@@ -224,7 +229,8 @@ func (w *Writer) Put(ctx context.Context, req PutRequest) (*WriteResult, error) 
 		return nil, err
 	}
 	txs, _ := w.signTxs(p, msgs)
-	resp, err := w.ingest.PutDocument(ctx, connect.NewRequest(&relayv1.PutDocumentRequest{Txs: txs}))
+	resp, err := w.ingest.PutDocument(ctx, connect.NewRequest(&relayv1.PutDocumentRequest{Txs: txs,
+		ReturnOnAdmission: req.ReturnOnAdmission}))
 	if err != nil {
 		return nil, fromConnect(err)
 	}
@@ -238,6 +244,8 @@ type UnembeddedRequest struct {
 	// Collection is the non-empty collection id.
 	Collection string
 	ID         chaintx.DocumentID
+	// ReturnOnAdmission is as PutRequest.ReturnOnAdmission.
+	ReturnOnAdmission bool
 	// Version must be above the document's committed version.
 	Version uint32
 }
@@ -256,7 +264,8 @@ func (w *Writer) PutUnembedded(ctx context.Context, req UnembeddedRequest) (*Wri
 		return nil, err
 	}
 	txs, _ := w.signTxs(p, []chaintx.Message{commit})
-	resp, err := w.ingest.PutDocument(ctx, connect.NewRequest(&relayv1.PutDocumentRequest{Txs: txs, NoEmbeddings: true}))
+	resp, err := w.ingest.PutDocument(ctx, connect.NewRequest(&relayv1.PutDocumentRequest{Txs: txs, NoEmbeddings: true,
+		ReturnOnAdmission: req.ReturnOnAdmission}))
 	if err != nil {
 		return nil, fromConnect(err)
 	}
@@ -357,6 +366,8 @@ func checkPut(req PutRequest) error {
 type DeleteRequest struct {
 	// IDs are 1..200 distinct document ids.
 	IDs []chaintx.DocumentID
+	// ReturnOnAdmission is as PutRequest.ReturnOnAdmission.
+	ReturnOnAdmission bool
 }
 
 // DocumentLister is what DeleteCollection needs to find a collection's documents. *Reader
@@ -372,6 +383,8 @@ type DeleteCollectionRequest struct {
 	// Lister pages the collection; it must list as the same signer's org (a *Reader built with
 	// the same Signer and no Org override).
 	Lister DocumentLister
+	// ReturnOnAdmission is as DeleteRequest.ReturnOnAdmission, for every batch.
+	ReturnOnAdmission bool
 }
 
 // Delete signs one document delete per id and submits them as a single DeleteDocuments call;
@@ -395,7 +408,8 @@ func (w *Writer) Delete(ctx context.Context, req DeleteRequest) (*WriteResult, e
 		return nil, err
 	}
 	txs, _ := w.signTxs(p, msgs)
-	resp, err := w.ingest.DeleteDocuments(ctx, connect.NewRequest(&relayv1.DeleteDocumentsRequest{Txs: txs}))
+	resp, err := w.ingest.DeleteDocuments(ctx, connect.NewRequest(&relayv1.DeleteDocumentsRequest{Txs: txs,
+		ReturnOnAdmission: req.ReturnOnAdmission}))
 	if err != nil {
 		return nil, fromConnect(err)
 	}
@@ -421,7 +435,7 @@ func (w *Writer) DeleteCollection(ctx context.Context, req DeleteCollectionReque
 	}
 	out := &WriteResult{}
 	for batch := range slices.Chunk(ids, maxDeleteIDs) {
-		res, err := w.Delete(ctx, DeleteRequest{IDs: batch})
+		res, err := w.Delete(ctx, DeleteRequest{IDs: batch, ReturnOnAdmission: req.ReturnOnAdmission})
 		if err != nil {
 			return nil, err
 		}

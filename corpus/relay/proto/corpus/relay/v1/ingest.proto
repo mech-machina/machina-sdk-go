@@ -74,11 +74,17 @@ message PutDocumentRequest {
   // Writes a document with no embedding: txs must be the document commit alone. When unset the
   // embedding rules above hold, so a client cannot lose its embeddings by accident.
   bool no_embeddings = 2;
+  // Respond once the mempool has admitted every tx instead of once every tx is final. Reads on
+  // the admitting node then show the write, marked pending, before it is committed; read the
+  // outcome with GetIngestStatus, where UNKNOWN for an admitted tx means send it again.
+  bool return_on_admission = 3;
 }
 
-// PutDocumentResponse is returned only when every tx is final.
+// PutDocumentResponse is returned when every tx is final, or on return_on_admission when every
+// tx is admitted.
 message PutDocumentResponse {
-  // One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+  // One result per request tx, in request order; every state is TX_STATE_COMMITTED, and on
+  // return_on_admission may be TX_STATE_PENDING with committed_height 0 in the response.
   repeated TxResult results = 1;
   // Highest committed_height over results (one block when the write fits a block).
   uint64 committed_height = 2;
@@ -94,11 +100,15 @@ message PutDocumentsRequest {
   // one of them), or with an embedding paying a higher fee than a commit ahead of it that lists
   // its chunk (the mempool would apply that embedding first).
   repeated bytes txs = 1;
+  // As PutDocumentRequest.return_on_admission.
+  bool return_on_admission = 2;
 }
 
-// PutDocumentsResponse is returned only when every tx is final.
+// PutDocumentsResponse is returned when every tx is final, or on return_on_admission when every
+// tx is admitted.
 message PutDocumentsResponse {
-  // One result per request tx, in request order; every state is TX_STATE_COMMITTED.
+  // One result per request tx, in request order; every state is TX_STATE_COMMITTED, and on
+  // return_on_admission may be TX_STATE_PENDING with committed_height 0 in the response.
   repeated TxResult results = 1;
   // Highest committed_height over results.
   uint64 committed_height = 2;
@@ -108,9 +118,12 @@ message PutDocumentsResponse {
 message DeleteDocumentsRequest {
   // 1..200 signed document-delete txs for distinct document ids, one signer.
   repeated bytes txs = 1;
+  // As PutDocumentRequest.return_on_admission.
+  bool return_on_admission = 2;
 }
 
-// DeleteDocumentsResponse is returned only when every delete is final.
+// DeleteDocumentsResponse is returned when every delete is final, or on return_on_admission when
+// every delete is admitted (results may then be TX_STATE_PENDING and committed_height 0).
 message DeleteDocumentsResponse {
   // One result per request tx, in request order.
   repeated TxResult results = 1;
@@ -267,6 +280,9 @@ message ListedDocument {
   bytes metadata = 5;
   // 32 bytes; the chain transaction hash of the commit of this document version. Always set.
   bytes commit_tx_hash = 6;
+  // The entry is an admitted write that is not yet committed and applied. first_commit_height is
+  // then 0 unless an earlier version set it, and commit_tx_hash is zero.
+  bool pending = 7;
 }
 
 // ListedChunk is one chunk of a listed document.
@@ -331,4 +347,6 @@ message GetDocumentResponse {
   ListedDocument document = 1;
   // The document is deleted; document_version is the last version it had.
   bool deleted = 2;
+  // As ListedDocument.pending; set for a pending delete too.
+  bool pending = 3;
 }

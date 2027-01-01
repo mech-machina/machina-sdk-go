@@ -126,6 +126,8 @@ type Hit struct {
 	// It is the zero value exactly when the relay reported no catalog record of that version; then
 	// Metadata is empty too.
 	CommitTxHash chaintx.TxHash
+	// Provisional marks a chunk of an admitted write that is not yet committed and applied.
+	Provisional bool
 }
 
 // QueryResult is the relay's answer.
@@ -205,7 +207,7 @@ func canonicalQuery(e envelope, collection, query string, topK uint16, filter []
 
 // Query signs and sends one retrieval request. It returns *Error for a service failure and
 // for a request the client rejects before sending (empty Collection, TopK 0). Hits keep the
-// relay's descending-score order; the deprecated provisional flag is not surfaced.
+// relay's descending-score order; Hit.Provisional marks the ones not yet committed.
 func (r *Reader) Query(ctx context.Context, req QueryRequest) (*QueryResult, error) {
 	if req.Collection == "" {
 		return nil, invalidRequest("collection is required")
@@ -268,6 +270,7 @@ func hitOf(c *relayv1.RankedChunk) Hit {
 		Metadata:        c.GetMetadata(),
 		Payload:         c.GetPayload(),
 		Score:           c.GetScore(),
+		Provisional:     c.GetProvisional(),
 	}
 	copy(h.ChunkHash[:], c.GetChunkHash())
 	copy(h.DocumentID[:], c.GetDocumentId())
@@ -301,7 +304,9 @@ type ListedDocument struct {
 	FirstCommitHeight uint64
 	ID                chaintx.DocumentID
 	Metadata          []byte
-	Version           uint64
+	// Pending marks an admitted version or delete that is not yet committed and applied.
+	Pending bool
+	Version uint64
 }
 
 // ListedChunk is one chunk of a listed document's current version, in position order.
@@ -364,6 +369,7 @@ func listedDocumentOf(d *relayv1.ListedDocument) ListedDocument {
 		FirstCommitHeight: d.GetFirstCommitHeight(),
 		Metadata:          d.GetMetadata(),
 		Version:           d.GetDocumentVersion(),
+		Pending:           d.GetPending(),
 	}
 	copy(out.ID[:], d.GetDocumentId())
 	if n := len(d.GetChunks()); n > 0 {
@@ -417,7 +423,9 @@ func (r *Reader) GetDocument(ctx context.Context, req GetRequest) (*Document, er
 	if err != nil {
 		return nil, fromConnect(err)
 	}
-	return &Document{ListedDocument: listedDocumentOf(resp.Msg.GetDocument()), Deleted: resp.Msg.GetDeleted()}, nil
+	doc := &Document{ListedDocument: listedDocumentOf(resp.Msg.GetDocument()), Deleted: resp.Msg.GetDeleted()}
+	doc.Pending = resp.Msg.GetPending()
+	return doc, nil
 }
 
 // CountDocuments signs and sends one count request and returns the number of live
