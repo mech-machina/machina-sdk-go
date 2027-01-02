@@ -1,0 +1,8 @@
+#!/bin/sh
+# Warns when machina-design's end-user help no longer matches these protos. Never blocks the commit.
+# Enable once per clone: git config core.hooksPath .githooks
+root="$(git rev-parse --show-toplevel)"
+checker="${MACHINA_USERDOCS_CHECK:-$HOME/src/machina/design/scripts/userdocs.py}"
+[ -f "$checker" ] || exit 0
+python3 "$checker" --deployed "machina-sdk-go=$root" || echo "warning: end-user help is out of date (not blocking)" >&2
+exit 0
